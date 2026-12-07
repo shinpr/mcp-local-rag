@@ -40,7 +40,9 @@ export function fileNameToTitle(fileName: string): string {
 /** Priority: YAML frontmatter title -> first `#` H1 -> file name. */
 export function extractMarkdownTitle(text: string, fileName: string): TitleExtractionResult {
   // 1. Try YAML frontmatter
-  const frontmatterMatch = text.match(/^---\n[\s\S]*?title:\s*['"]?(.+?)['"]?\s*\n[\s\S]*?---/)
+  // The value starts on a non-space (`\S.*?`) so it can't overlap the `\s*` before it;
+  // otherwise `title:` followed by a long run of whitespace backtracks cubically.
+  const frontmatterMatch = text.match(/^---\n[\s\S]*?title:\s*['"]?(\S.*?)['"]?\s*\n[\s\S]*?---/)
   if (frontmatterMatch?.[1]) {
     return { title: frontmatterMatch[1].trim(), source: 'metadata' }
   }

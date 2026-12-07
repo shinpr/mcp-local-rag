@@ -96,6 +96,16 @@ describe('Title Extractor', () => {
       expect(result.title).toBe('my notes')
       expect(result.source).toBe('filename')
     })
+
+    it('should not backtrack catastrophically on a title key followed by whitespace', () => {
+      const text = `---\ntitle:${' '.repeat(3000)}\n`
+
+      const start = performance.now()
+      const result = extractMarkdownTitle(text, 'notes.md')
+
+      expect(performance.now() - start).toBeLessThan(500)
+      expect(result.source).toBe('filename')
+    })
   })
 
   // --------------------------------------------
