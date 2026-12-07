@@ -1,12 +1,16 @@
 // Title Extractor - Per-format document title extraction
 // Title is display-only metadata (NOT used for search scoring)
 
+import { markdownHeadings, yamlFrontmatter } from './text-source-map.js'
+
 // ============================================
 // Constants
 // ============================================
 
 /** Minimum font size (pt) for page-1 largest-font text to be treated as a title. */
 const TITLE_MIN_FONT_SIZE = 14
+
+const FRONTMATTER_TITLE_KEY = 'title:'
 
 // ============================================
 // Type Definitions
@@ -37,23 +41,48 @@ export function fileNameToTitle(fileName: string): string {
 // Per-Format Extractors
 // ============================================
 
-/** Priority: YAML frontmatter title -> first `#` H1 -> file name. */
+function indentOf(line: string): number {
+  return line.length - line.trimStart().length
+}
+
+function isYamlContent(line: string): boolean {
+  const trimmed = line.trim()
+  return trimmed !== '' && !trimmed.startsWith('#')
+}
+
+/** Reads lines since a regex letting the value and its whitespace overlap backtracks polynomially. */
+function frontmatterTitle(frontmatterLines: string): string {
+  const lines = frontmatterLines.split('\n')
+  const rootIndent = indentOf(lines.find(isYamlContent) ?? '')
+  const titleIndex = lines.findIndex(
+    (line) => indentOf(line) === rootIndent && line.trimStart().startsWith(FRONTMATTER_TITLE_KEY)
+  )
+  const titleLine = lines[titleIndex]
+  if (titleLine === undefined) {
+    return ''
+  }
+
+  const nextLine = lines.slice(titleIndex + 1).find(isYamlContent)
+  const continuation =
+    nextLine !== undefined && indentOf(nextLine) > rootIndent ? nextLine.trim() : ''
+  const value = titleLine.trimStart().slice(FRONTMATTER_TITLE_KEY.length).trim() || continuation
+  const quote = value[0]
+  const isQuoted = value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
+  return isQuoted ? value.slice(1, -1).trim() : value
+}
+
+/** Priority: YAML frontmatter title -> first level-1 heading -> file name. */
 export function extractMarkdownTitle(text: string, fileName: string): TitleExtractionResult {
-  // 1. Try YAML frontmatter
-  // The value starts on a non-space (`\S.*?`) so it can't overlap the `\s*` before it;
-  // otherwise `title:` followed by a long run of whitespace backtracks cubically.
-  const frontmatterMatch = text.match(/^---\n[\s\S]*?title:\s*['"]?(\S.*?)['"]?\s*\n[\s\S]*?---/)
-  if (frontmatterMatch?.[1]) {
-    return { title: frontmatterMatch[1].trim(), source: 'metadata' }
+  const metadataTitle = frontmatterTitle(yamlFrontmatter(text)?.content ?? '')
+  if (metadataTitle) {
+    return { title: metadataTitle, source: 'metadata' }
   }
 
-  // 2. Try first H1 heading
-  const h1Match = text.match(/^# (.+)$/m)
-  if (h1Match?.[1]) {
-    return { title: h1Match[1].trim(), source: 'content' }
+  const firstH1 = markdownHeadings(text).find((heading) => heading.level === 1)
+  if (firstH1) {
+    return { title: firstH1.text, source: 'content' }
   }
 
-  // 3. Fall back to file name
   return { title: fileNameToTitle(fileName), source: 'filename' }
 }
 

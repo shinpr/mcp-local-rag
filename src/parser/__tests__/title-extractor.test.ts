@@ -81,6 +81,22 @@ describe('Title Extractor', () => {
       expect(result.source).toBe('content')
     })
 
+    it('should ignore a # line inside fenced code', () => {
+      const text = '```sh\n# install dependencies\n```\n\n# Real Title'
+      const result = extractMarkdownTitle(text, 'test.md')
+
+      expect(result.title).toBe('Real Title')
+      expect(result.source).toBe('content')
+    })
+
+    it('should take the first level-1 heading after earlier level-2 headings', () => {
+      const text = '## Section\n\n# Real Title'
+      const result = extractMarkdownTitle(text, 'test.md')
+
+      expect(result.title).toBe('Real Title')
+      expect(result.source).toBe('content')
+    })
+
     it('should prefer frontmatter over H1', () => {
       const text = '---\ntitle: Frontmatter Title\n---\n\n# Heading Title\n\nContent here.'
       const result = extractMarkdownTitle(text, 'test.md')
@@ -97,14 +113,52 @@ describe('Title Extractor', () => {
       expect(result.source).toBe('filename')
     })
 
-    it('should not backtrack catastrophically on a title key followed by whitespace', () => {
-      const text = `---\ntitle:${' '.repeat(3000)}\n`
+    it('should fall back to H1 when the frontmatter title is empty', () => {
+      const text = '---\ntitle:\nauthor: Someone\n---\n\n# Heading Title'
+      const result = extractMarkdownTitle(text, 'test.md')
 
-      const start = performance.now()
+      expect(result.title).toBe('Heading Title')
+      expect(result.source).toBe('content')
+    })
+
+    it('should ignore keys that only end in title', () => {
+      const text = '---\nsubtitle: Not The Title\n---\n\n# Heading Title'
+      const result = extractMarkdownTitle(text, 'test.md')
+
+      expect(result.title).toBe('Heading Title')
+      expect(result.source).toBe('content')
+    })
+
+    it('should ignore a title key after the closing frontmatter delimiter', () => {
+      const text = '---\nauthor: Someone\n---\n\ntitle: Body Line\n---\n'
       const result = extractMarkdownTitle(text, 'notes.md')
 
-      expect(performance.now() - start).toBeLessThan(500)
+      expect(result.title).toBe('notes')
       expect(result.source).toBe('filename')
+    })
+
+    it('should extract title when the whole frontmatter is indented', () => {
+      const text = '---\n  title: Indented Title\n  author: Someone\n---\n\n# Heading Title'
+      const result = extractMarkdownTitle(text, 'test.md')
+
+      expect(result.title).toBe('Indented Title')
+      expect(result.source).toBe('metadata')
+    })
+
+    it('should read a title value that starts on the next indented line', () => {
+      const text = '---\ntitle:\n  Next Line Title\n---\n\n# Heading Title'
+      const result = extractMarkdownTitle(text, 'test.md')
+
+      expect(result.title).toBe('Next Line Title')
+      expect(result.source).toBe('metadata')
+    })
+
+    it('should ignore a title key nested under another key', () => {
+      const text = '---\nmeta:\n  title: Nested Title\n---\n\n# Heading Title'
+      const result = extractMarkdownTitle(text, 'test.md')
+
+      expect(result.title).toBe('Heading Title')
+      expect(result.source).toBe('content')
     })
   })
 
