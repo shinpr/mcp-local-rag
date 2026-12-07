@@ -47,7 +47,7 @@
     "type-check": "tsc --noEmit",
     "type-check:test": "tsc -p tsconfig.test.json",
     "test": "node scripts/run-vitest-with-device.mjs cpu run --exclude 'src/__tests__/e2e/visual-ingest-e2e.test.ts' --exclude '**/*.perf.test.ts'",
-    "test:perf": "node scripts/run-vitest-with-device.mjs cpu run src/server/__tests__/rag-server.read-neighbors.perf.test.ts",
+    "test:perf": "node scripts/run-vitest-with-device.mjs cpu run .perf.test.ts",
     "test:webgpu": "pnpm run test:webgpu:main-path",
     "test:webgpu:main-path": "node scripts/run-vitest-with-device.mjs webgpu run src/server/__tests__/rag-server.embedding.integration.test.ts src/server/__tests__/rag-server.ingest.integration.test.ts src/server/__tests__/rag-server.search.integration.test.ts src/__tests__/cli/ingest-cross-path-equivalence.test.ts",
     "test:webgpu:full": "node scripts/run-vitest-with-device.mjs webgpu run --exclude 'src/__tests__/e2e/visual-ingest-e2e.test.ts'",
