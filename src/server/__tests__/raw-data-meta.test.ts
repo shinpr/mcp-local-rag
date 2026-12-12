@@ -55,7 +55,7 @@ describe('meta.json utilities', () => {
       expect(parsed).toEqual(meta)
     })
 
-    it('reads back the title a saved sidecar carries', async () => {
+    it('reads the title and input format used during re-ingestion', async () => {
       const mdPath = join(testDir, 'test.md')
       const meta: RawDataMeta = {
         title: 'Test Title',
@@ -65,8 +65,7 @@ describe('meta.json utilities', () => {
 
       await saveMetaJson(mdPath, meta)
 
-      // Re-ingest consumes only `title`, so that is the whole read contract.
-      expect(await loadMetaJson(mdPath)).toEqual({ title: 'Test Title' })
+      expect(await loadMetaJson(mdPath)).toEqual({ title: 'Test Title', format: 'markdown' })
     })
 
     it('reads the title from a sidecar carrying nothing else', async () => {

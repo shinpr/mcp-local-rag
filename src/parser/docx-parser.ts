@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom'
 import JSZip from 'jszip'
 import type { AtomicTextRange } from '../chunker/index.js'
 import type { HeadingAnchor, SourceMap } from '../utils/source-context.js'
+import { simpleTableRows } from './table-rows.js'
 
 const CORE_TITLE_NAMESPACE = 'http://purl.org/dc/elements/1.1/'
 const PROSE_BLOCK_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'BLOCKQUOTE', 'PRE'])
@@ -205,35 +206,6 @@ function serializeListItem(
   flush()
 }
 
-function directTableRows(table: Element): Element[] {
-  return Array.from(table.querySelectorAll('tr')).filter((row) => row.closest('table') === table)
-}
-
-function directRowCells(row: Element): Element[] {
-  return Array.from(row.children).filter((cell) => cell.tagName === 'TH' || cell.tagName === 'TD')
-}
-
-function hasSpanningCell(cells: readonly Element[]): boolean {
-  return cells.some((cell) => {
-    const rowSpan = Number.parseInt(cell.getAttribute('rowspan') ?? '1', 10)
-    const columnSpan = Number.parseInt(cell.getAttribute('colspan') ?? '1', 10)
-    return rowSpan > 1 || columnSpan > 1
-  })
-}
-
-function isSupportedTable(table: Element, rows: readonly Element[]): boolean {
-  if (table.querySelector('table') !== null || rows.length < 2) {
-    return false
-  }
-
-  const rowCells = rows.map(directRowCells)
-  const columnCount = rowCells[0]?.length ?? 0
-  return (
-    columnCount > 0 &&
-    rowCells.every((cells) => cells.length === columnCount && !hasSpanningCell(cells))
-  )
-}
-
 function collectTextTokens(element: Element): string {
   const tokens: string[] = []
   const visit = (node: Node): void => {
@@ -266,9 +238,9 @@ function collectTextTokens(element: Element): string {
 }
 
 function emitTable(table: Element): EmittedBlock[] {
-  const rows = directTableRows(table)
+  const rows = simpleTableRows(table)
   const headerRow = rows[0]
-  if (!isSupportedTable(table, rows) || headerRow === undefined) {
+  if (headerRow === undefined) {
     const text = collectTextTokens(table)
     return text ? [{ text, atomic: false }] : []
   }
@@ -276,14 +248,13 @@ function emitTable(table: Element): EmittedBlock[] {
   // Ordinary Word tables often contain only td cells, so the approved contract
   // deliberately treats the first physical row as labels even without th markup.
   const headerMarkers: string[] = []
-  const headers = directRowCells(headerRow).map((cell, index) => {
+  const headers = headerRow.map((cell, index) => {
     const text = normalizeTextContent(cell)
     headerMarkers.push(...(text.match(IMAGE_MARKER_PATTERN) ?? []))
     return text.replace(IMAGE_MARKER_PATTERN, '') || `Column ${index + 1}`
   })
 
-  const rowBlocks = rows.slice(1).flatMap((row) => {
-    const values = directRowCells(row)
+  const rowBlocks = rows.slice(1).flatMap((values) => {
     const text = values
       .map(
         (cell, index) => `${headers[index] ?? `Column ${index + 1}`}: ${normalizeTextContent(cell)}`

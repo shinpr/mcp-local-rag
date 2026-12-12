@@ -178,6 +178,12 @@ You can also ingest a single file or HTML already fetched by the client. To refr
 entry, ingest the document again using the same path or source identifier. `sync` skips unchanged
 files. MCP file paths must be absolute and inside a configured document root.
 
+Ingestion combines short passages to keep nearby explanations with the facts they describe.
+For simple Markdown pipe tables and HTML tables with column headers, indexed rows include
+column names next to their values. PDF ingestion rejoins words split at line endings when
+the document also contains the complete spelling. To update existing entries, run `ingest`
+again or resubmit the original content with `ingest_data`.
+
 PDF section headings may be inaccurate. Check the original page when you need the exact heading.
 
 <details>

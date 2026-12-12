@@ -131,7 +131,10 @@ export async function buildChunksAndEmbeddings(
   } = {}
 ): Promise<BuildChunksAndEmbeddingsResult> {
   const prefix = await resolveTitlePrefix(options.title, embedder)
-  const chunks = await chunker.chunkText(text, embedder, options.atomicRanges, prefix)
+  const chunks = await chunker.chunkText(text, embedder, options.atomicRanges, {
+    textPrefix: prefix,
+    headings: options.sourceMap?.headings ?? [],
+  })
   // F5: Skip `embedBatch` entirely on zero chunks. `embedBatch` runs
   // `ensureInitialized()` (which triggers the ~90MB MiniLM download on a
   // cold cache) BEFORE checking for the empty-array short-circuit, so an

@@ -195,18 +195,31 @@ function removeSourceSpans(
     keepRange(sourceCursor, layout.text.length)
   }
 
+  return rebaseFragments(layout.textFragments, outputText, kept)
+}
+
+function rebaseFragments(
+  fragments: FilteredTextFragment[],
+  outputText: string,
+  kept: KeptTextSegment[]
+): FilteredPageLayout {
   const leadingWhitespace = outputText.length - outputText.trimStart().length
   const trailingBoundary = outputText.trimEnd().length
   const text = outputText.slice(leadingWhitespace, trailingBoundary)
   const textFragments: FilteredTextFragment[] = []
 
-  for (const fragment of layout.textFragments) {
-    for (const segment of kept) {
+  let firstSegment = 0
+  for (const fragment of fragments) {
+    while ((kept[firstSegment]?.sourceEnd ?? Infinity) <= fragment.pageTextStart) {
+      firstSegment++
+    }
+    for (let i = firstSegment; i < kept.length; i++) {
+      const segment = kept[i]
+      if (!segment || segment.sourceStart >= fragment.pageTextEnd) {
+        break
+      }
       const sourceStart = Math.max(fragment.pageTextStart, segment.sourceStart)
       const sourceEnd = Math.min(fragment.pageTextEnd, segment.sourceEnd)
-      if (sourceStart >= sourceEnd) {
-        continue
-      }
 
       const outputStart = segment.outputStart + sourceStart - segment.sourceStart
       const outputEnd = segment.outputStart + sourceEnd - segment.sourceStart
@@ -664,6 +677,55 @@ export async function detectSentencePatterns(
   return result
 }
 
+/** Use spelling elsewhere in the document to distinguish wraps from compound words. */
+function repairLineWraps(layouts: FilteredPageLayout[]): FilteredPageLayout[] {
+  if (
+    !layouts.some((layout) =>
+      layout.textFragments.some((line) => line.text.trimEnd().endsWith('-'))
+    )
+  ) {
+    return layouts
+  }
+  const words = new Set<string>()
+  for (const { text } of layouts) {
+    for (const match of text.matchAll(/[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*/gu)) {
+      words.add(match[0].toLowerCase())
+    }
+  }
+  return layouts.map((layout) => repairPageWraps(layout, words))
+}
+
+function repairPageWraps(
+  layout: FilteredPageLayout,
+  words: ReadonlySet<string>
+): FilteredPageLayout {
+  const spans: Pick<SentenceWithY, 'sourceStart' | 'sourceEnd'>[] = []
+  for (const [i, line] of layout.textFragments.entries()) {
+    const next = layout.textFragments[i + 1]
+    if (
+      !next ||
+      next.blockOrdinal !== line.blockOrdinal ||
+      next.lineOrdinal !== line.lineOrdinal + 1
+    ) {
+      continue
+    }
+    const left = /(?<![\p{L}\p{M}])[\p{L}\p{M}]+-$/u.exec(line.text.trimEnd())?.[0]
+    const right = /^[\p{L}\p{M}]+/u.exec(next.text.trimStart())?.[0]
+    if (!left || !right) {
+      continue
+    }
+    const compound = words.has((left + right).toLowerCase())
+    if (!compound && !words.has((left.slice(0, -1) + right).toLowerCase())) {
+      continue
+    }
+    spans.push({
+      sourceStart: line.pageTextStart + line.text.trimEnd().length - (compound ? 0 : 1),
+      sourceEnd: next.pageTextStart + next.text.length - next.text.trimStart().length,
+    })
+  }
+  return spans.length ? removeSourceSpans(layout, spans) : layout
+}
+
 /**
  * Main entry point for sentence-level header/footer filtering: removes
  * repeating boundary sentences while retaining native provenance for every
@@ -673,6 +735,14 @@ export async function filterPageBoundaryLayouts(
   pages: PageData[],
   embedder: EmbedderInterface,
   config: Partial<SentencePatternConfig> = {}
+): Promise<FilteredPageLayout[]> {
+  return repairLineWraps(await filterBoundaries(pages, embedder, config))
+}
+
+async function filterBoundaries(
+  pages: PageData[],
+  embedder: EmbedderInterface,
+  config: Partial<SentencePatternConfig>
 ): Promise<FilteredPageLayout[]> {
   const cfg = { ...DEFAULT_SENTENCE_PATTERN_CONFIG, ...config }
   const layouts = pages.map((page) => buildPageLayout(page.pageNum, page.items))

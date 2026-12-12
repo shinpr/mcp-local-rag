@@ -5,6 +5,7 @@ import { Readability } from '@mozilla/readability'
 import { JSDOM } from 'jsdom'
 import TurndownService from 'turndown'
 import { isRecord } from '../utils/type-guards.js'
+import { simpleTableRows } from './table-rows.js'
 import { extractHtmlTitle } from './title-extractor.js'
 
 // ============================================
@@ -64,6 +65,34 @@ function createTurndownService(): TurndownService {
       const code = codeElement ? codeElement.textContent : element.textContent
       const language = codeElement?.className?.replace('language-', '') || ''
       return `\n\`\`\`${language}\n${code?.trim() || ''}\n\`\`\`\n`
+    },
+  })
+
+  // Save simple tables as Markdown so re-ingestion has the same row boundaries.
+  turndownService.addRule('dataTables', {
+    filter: 'table',
+    replacement: (content, node) => {
+      const fallback = `\n\n${content}\n\n`
+      if (!isElement(node) || node.querySelector('caption, a, img, pre, br, script, style')) {
+        return fallback
+      }
+      const rows = simpleTableRows(node)
+      const header = rows[0]
+      if (!header || header.length < 2 || !header.every((cell) => cell.tagName === 'TH')) {
+        return fallback
+      }
+      const lines = rows.map((row) =>
+        row.map((cell) => cell.textContent?.trim().replace(/\s+/g, ' ') ?? '')
+      )
+      if (lines.some((row) => row.some((value) => value.includes('|')))) {
+        return fallback
+      }
+      lines.splice(
+        1,
+        0,
+        header.map(() => '---')
+      )
+      return `\n\n${lines.map((row) => `| ${row.join(' | ')} |`).join('\n')}\n\n`
     },
   })
 

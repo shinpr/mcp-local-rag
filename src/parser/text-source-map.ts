@@ -1,4 +1,6 @@
+import type { AtomicTextRange } from '../chunker/index.js'
 import type { HeadingAnchor, SourceMap } from '../utils/source-context.js'
+import { labelPipeTables } from './table-rows.js'
 
 /**
  * Regex source for the start of a line. Lines end only at LF, as in `lineStarts`: the `m` flag
@@ -66,13 +68,17 @@ function withoutClosingHashes(text: string): string {
   return hasClosingSequence ? trimmed.slice(0, end) : trimmed
 }
 
-/** Markdown headings outside fenced code and YAML frontmatter. */
-export function markdownHeadings(text: string): HeadingAnchor[] {
+function markdownProse(text: string): string {
   // Replace excluded blocks with spaces to retain exact source offsets.
   const frontmatterLength = yamlFrontmatter(text)?.length ?? 0
-  const prose = (
+  return (
     blankExceptNewlines(text.slice(0, frontmatterLength)) + text.slice(frontmatterLength)
   ).replace(FENCED_CODE, blankExceptNewlines)
+}
+
+/** Markdown headings outside fenced code and YAML frontmatter. */
+export function markdownHeadings(text: string): HeadingAnchor[] {
+  const prose = markdownProse(text)
   const headings: HeadingAnchor[] = []
   for (const match of prose.matchAll(HEADING)) {
     const atx = match[1]
@@ -98,4 +104,13 @@ export function textSourceMap(text: string, markdown: boolean): SourceMap {
     }
   }
   return { headings: markdown ? markdownHeadings(text) : [], lineStarts }
+}
+
+export function markdownBody(text: string): {
+  content: string
+  sourceMap: SourceMap
+  atomicRanges?: AtomicTextRange[]
+} {
+  const body = text.includes('|') ? labelPipeTables(text, markdownProse(text)) : { content: text }
+  return { ...body, sourceMap: textSourceMap(body.content, true) }
 }

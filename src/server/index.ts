@@ -41,7 +41,7 @@ import {
 } from '../ingest/file.js'
 import { parseHtml } from '../parser/html-parser.js'
 import { DocumentParser, ValidationError } from '../parser/index.js'
-import { textSourceMap } from '../parser/text-source-map.js'
+import { markdownBody, textSourceMap } from '../parser/text-source-map.js'
 import { extractMarkdownTitle, extractTxtTitle } from '../parser/title-extractor.js'
 import { type RerankResult, rerankCandidates } from '../rerank/index.js'
 import { type BaseDirsConfigError, displayPath } from '../utils/base-dirs.js'
@@ -662,10 +662,20 @@ export class RAGServer {
     const meta = await loadMetaJson(filePath)
     const title = meta?.title ?? null
     console.error(`Read raw-data file: ${filePath} (${text.length} characters)`)
-    const { chunks, embeddings } = await buildChunksAndEmbeddings(text, this.chunker, embedder, {
-      title,
-      sourceMap: textSourceMap(text, true),
-    })
+    const body =
+      meta?.format === 'html' || meta?.format === 'markdown'
+        ? markdownBody(text)
+        : { content: text, sourceMap: textSourceMap(text, true) }
+    const { chunks, embeddings } = await buildChunksAndEmbeddings(
+      body.content,
+      this.chunker,
+      embedder,
+      {
+        title,
+        sourceMap: body.sourceMap,
+        atomicRanges: body.atomicRanges,
+      }
+    )
     return {
       title,
       omittedImageCount: 0,

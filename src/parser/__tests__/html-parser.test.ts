@@ -383,3 +383,13 @@ console.log(x);</code></pre>
     })
   })
 })
+
+it('keeps clear header and cell boundaries when saving a simple HTML table as Markdown', async () => {
+  const result = await parseHtml(
+    '<article><p>Monthly storage allowances for each account level.</p><table><tr><th>Plan</th><th>Storage</th></tr><tr><td>Basic</td><td>20 GB</td></tr><tr><td>Pro</td><td>90 GB</td></tr></table></article>',
+    'https://example.org'
+  )
+  expect(result.content).toContain(
+    '| Plan | Storage |\n| --- | --- |\n| Basic | 20 GB |\n| Pro | 90 GB |'
+  )
+})
