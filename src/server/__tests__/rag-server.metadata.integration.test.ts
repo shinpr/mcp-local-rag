@@ -185,6 +185,24 @@ describe('Meta JSON Sidecar Pipeline', () => {
     expect(mdContent.startsWith('# Duplication Check Title\n\n')).toBe(false)
   })
 
+  it('returns labeled values from a saved HTML table after re-ingestion', async () => {
+    const source = 'https://example.com/storage-limits'
+    await localRagServer.handleIngestData({
+      content:
+        '<article><p>Monthly storage allowances for each account level.</p><table><tr><th>Plan</th><th>Storage</th></tr><tr><td>Pro</td><td>90 GB</td></tr></table></article>',
+      metadata: { source, format: 'html' },
+    })
+    const filePath = generateRawDataPath(localTestDbPath, source)
+    await localRagServer.handleIngestFile({ filePath })
+    const response = await localRagServer.handleQueryDocuments({ query: 'Pro storage', limit: 5 })
+    expect(JSON.parse(response.content[0].text)).toContainEqual(
+      expect.objectContaining({
+        filePath,
+        text: expect.stringContaining('Plan: Pro | Storage: 90 GB'),
+      })
+    )
+  })
+
   // Test 5: delete_file with source removes both .md and .meta.json
   it('delete_file with source removes both .md and .meta.json', async () => {
     const html = `

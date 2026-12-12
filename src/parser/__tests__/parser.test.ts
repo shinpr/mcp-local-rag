@@ -343,6 +343,36 @@ describe('DocumentParser', () => {
       expect(result.title).toBe('Markdown Test')
     })
 
+    it('indexes pipe table values with their headers while preserving source lines', async () => {
+      const filePath = join(testDir, 'plans.md')
+      const text = [
+        '# Plans',
+        '',
+        '| Plan | Storage |',
+        '| :--- | ---: |',
+        '| `Basic` | 20 GB |',
+        '| Pro | 90 GB |',
+        '',
+        '## Limits',
+      ].join('\r\n')
+      await writeFile(filePath, text)
+      const { content, atomicRanges, sourceMap } = await parser.parseFile(filePath)
+      expect(atomicRanges?.map((r) => content.slice(r.start, r.end))).toEqual([
+        'Plan: `Basic` | Storage: 20 GB',
+        'Plan: Pro | Storage: 90 GB',
+      ])
+      expect(sourceMap?.lineStarts?.[5]).toBe(content.indexOf('Plan: Pro'))
+      expect(sourceMap?.headings.at(-1)?.offset).toBe(content.indexOf('## Limits'))
+    })
+
+    it('leaves fenced examples, ambiguous pipes and irregular tables unchanged', async () => {
+      const filePath = join(testDir, 'example.md')
+      const text =
+        '~~~md\nA|B\n---|---\nx|y\n~~~\n\nA|B\n---|---\nx|y\nx|y|z\n\nA|B\n---|---\n`x|y`'
+      await writeFile(filePath, text)
+      expect((await parser.parseFile(filePath)).content).toBe(text)
+    })
+
     it('should throw ValidationError for unsupported file format', async () => {
       const filePath = join(testDir, 'test.xyz')
       await writeFile(filePath, 'fake xyz content')

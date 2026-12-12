@@ -14,7 +14,7 @@ import { errorCode } from '../utils/type-guards.js'
 import { convertDocxDocumentToText, extractDocxCoreTitle } from './docx-parser.js'
 import { extractPdfPages } from './pdf-extract.js'
 import type { EmbedderInterface, FilteredTextFragment } from './pdf-filter.js'
-import { textSourceMap } from './text-source-map.js'
+import { markdownBody, textSourceMap } from './text-source-map.js'
 import {
   extractDocxTitle,
   extractMarkdownTitle,
@@ -526,7 +526,7 @@ export class DocumentParser {
       const fileName = basename(filePath)
       const titleResult = extractMarkdownTitle(text, fileName)
       console.error(`Parsed MD: ${filePath} (${text.length} characters)`)
-      return { content: text, title: titleResult.title, sourceMap: textSourceMap(text, true) }
+      return { ...markdownBody(text), title: titleResult.title }
     } catch (error) {
       throw new FileOperationError(`Failed to parse MD: ${filePath}`, { cause: toError(error) })
     }

@@ -66,6 +66,8 @@ const WINDOW_SIZE = 5
  * Set to 3x the paper's median chunk size for reasonable margin.
  */
 const MAX_SENTENCES = 15
+// Soft target measured on the retrieval fixtures. Token containment still runs last.
+const INDEX_CONTEXT_LENGTH = 250
 
 /**
  * Garbage chunks, language-agnostically: empty after trimming, only decoration
@@ -209,6 +211,53 @@ async function containGroups(
   return contained
 }
 
+interface IndexContext {
+  textPrefix: string
+  headings: readonly { offset: number }[]
+}
+
+function canPack(group: SentenceUnit[]): boolean {
+  return (
+    !group.some((unit) => unit.atomic || unit.containmentSplit) && !isGarbageChunk(joinUnits(group))
+  )
+}
+
+/** Enrich short retrieval passages after Max-Min, without changing PDF title extraction. */
+function mergeShortGroups(
+  groups: SentenceUnit[][],
+  text: string,
+  headings: IndexContext['headings']
+): SentenceUnit[][] {
+  const packed: SentenceUnit[][] = []
+  let heading = 0
+  for (const group of groups) {
+    const previous = packed.at(-1)
+    const end = previous?.at(-1)?.sourceEnd
+    const start = group[0]?.sourceStart
+    if (!previous || end === undefined || start === undefined) {
+      packed.push(group)
+      continue
+    }
+    while ((headings[heading]?.offset ?? Infinity) < end) {
+      heading++
+    }
+    const paragraph = /\n\s*\n/.test(text.slice(end, start))
+    if (
+      (headings[heading]?.offset ?? Infinity) > start &&
+      previous.length + group.length <= MAX_SENTENCES &&
+      !paragraph &&
+      joinUnits(previous).length < INDEX_CONTEXT_LENGTH &&
+      canPack(previous) &&
+      canPack(group)
+    ) {
+      previous.push(...group)
+    } else {
+      packed.push(group)
+    }
+  }
+  return packed
+}
+
 /**
  * Build the stored chunks. Offsets come from the first and last unit, never from
  * an index into the joined text: the join uses a single space while the source
@@ -264,7 +313,7 @@ export class SemanticChunker {
     text: string,
     embedder: EmbedderInterface,
     atomicRanges: readonly AtomicTextRange[] = [],
-    textPrefix = ''
+    indexContext?: IndexContext
   ): Promise<TextChunk[]> {
     // Handle empty input
     if (!text || text.trim().length === 0) {
@@ -282,7 +331,7 @@ export class SemanticChunker {
       return []
     }
 
-    const budget = await resolveContainmentBudget(embedder, textPrefix)
+    const budget = await resolveContainmentBudget(embedder, indexContext?.textPrefix ?? '')
     const units = budget ? await containUnits(sentenceUnits, budget) : sentenceUnits
 
     // Generate embeddings for all sentences
@@ -291,7 +340,10 @@ export class SemanticChunker {
     // Apply Max-Min algorithm to group sentences into chunks
     const sentenceGroups = this.groupSentences(units, embeddings)
 
-    const admitted = sentenceGroups.filter((group) => this.admitsGroup(group))
+    const groups = indexContext
+      ? mergeShortGroups(sentenceGroups, text, indexContext.headings)
+      : sentenceGroups
+    const admitted = groups.filter((group) => this.admitsGroup(group))
     const pieces = budget ? await containGroups(admitted, budget) : admitted
 
     return convertPiecesToChunks(pieces)

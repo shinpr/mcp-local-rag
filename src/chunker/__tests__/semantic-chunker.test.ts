@@ -636,7 +636,10 @@ describe('Measured token containment', () => {
     const prefix = 'Title: T\n\n'
     const { embedder } = measuredEmbedder(30)
 
-    const chunks = await containmentChunker().chunkText(text, embedder, [], prefix)
+    const chunks = await containmentChunker().chunkText(text, embedder, [], {
+      textPrefix: prefix,
+      headings: [],
+    })
 
     expect(chunks.map((chunk) => chunk.text).join('')).toBe(text)
     expect(chunks.every((chunk) => !chunk.text.startsWith(prefix))).toBe(true)

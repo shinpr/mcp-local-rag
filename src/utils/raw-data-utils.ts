@@ -4,7 +4,7 @@
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 
-import { errorCode, isRecord } from './type-guards.js'
+import { errorCode, isMemberOf, isRecord } from './type-guards.js'
 
 // ============================================
 // Base64URL Encoding/Decoding
@@ -187,11 +187,11 @@ export interface RawDataMeta {
 }
 
 /**
- * What re-ingest reads back. Only `title` is consumed, so a sidecar missing
- * `source` or `format` still yields a usable title rather than failing an
- * otherwise valid ingest.
+ * A legacy sidecar can supply a title even without the format used to
+ * distinguish Markdown tables from literal plain text.
  */
 export interface RawDataMetaRead {
+  format?: ContentFormat
   title: string | null
 }
 
@@ -202,7 +202,11 @@ export interface RawDataMetaRead {
  */
 function toRawDataMetaRead(parsed: unknown): RawDataMetaRead {
   const title = isRecord(parsed) ? parsed['title'] : undefined
-  return { title: typeof title === 'string' ? title : null }
+  const format = isRecord(parsed) ? parsed['format'] : undefined
+  return {
+    title: typeof title === 'string' ? title : null,
+    ...(typeof format === 'string' && isMemberOf(CONTENT_FORMATS, format) ? { format } : {}),
+  }
 }
 
 /** Replaces the trailing `.md` with `.meta.json`. */

@@ -716,3 +716,36 @@ it('preserves unmatched and relocated boundaries, including an outlier inside th
   expect(result[1]).toBe('Body 1.')
   expect(embedder.embedBatch).toHaveBeenCalledTimes(2)
 })
+
+it('repairs attested line wraps within a native block and rebases fragment positions', async () => {
+  const lines = [
+    'An inter-',
+    'national agreement on well-',
+    'being.',
+    'Unknown ex-',
+    'ample.',
+    'inter-',
+    'national borders.',
+    'International well-being is important.',
+  ]
+  const items = lines.map((text, i) => ({
+    text,
+    x: 0,
+    y: 800 - i * 12,
+    fontSize: 10,
+    hasEOL: true,
+    blockOrdinal: i < 6 ? 0 : 1,
+    lineOrdinal: i,
+  }))
+  const [page] = await filterPageBoundaryLayouts([{ pageNum: 1, items }], {
+    embedBatch: async () => [],
+  })
+  expect(page?.text).toBe(
+    'An international agreement on well-being. Unknown ex- ample. inter-\nnational borders. International well-being is important.'
+  )
+  expect(page?.textFragments).toHaveLength(lines.length)
+  for (const f of page?.textFragments ?? []) {
+    expect(page?.text.slice(f.pageTextStart, f.pageTextEnd)).toBe(f.text)
+    expect(lines[f.lineOrdinal]).toContain(f.text)
+  }
+})

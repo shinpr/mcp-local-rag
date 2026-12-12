@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { asDouble } from '../../__tests__/test-doubles.js'
-import type { SemanticChunker } from '../../chunker/index.js'
+import { SemanticChunker } from '../../chunker/index.js'
 import type { EmbedderInterface } from '../../chunker/semantic-chunker.js'
 import { buildChunksAndEmbeddings, buildChunksFromParseResult } from '../compute.js'
 
@@ -58,7 +58,7 @@ describe('buildChunksAndEmbeddings title prefix', () => {
   it('embeds behind the title but keeps stored text body-only when enabled', async () => {
     const { result, chunkText, embedBatch } = await run(true)
 
-    expect(chunkText.mock.calls[0]?.[3]).toBe('Title: Support Rotation\n\n')
+    expect(chunkText.mock.calls[0]?.[3]?.textPrefix).toBe('Title: Support Rotation\n\n')
     expect(embedBatch).toHaveBeenCalledWith(['Title: Support Rotation\n\nBody.'], 'document')
     expect(result.chunks[0]?.text).toBe('Body.')
   })
@@ -66,7 +66,7 @@ describe('buildChunksAndEmbeddings title prefix', () => {
   it('embeds body text unchanged when disabled', async () => {
     const { chunkText, embedBatch } = await run(false)
 
-    expect(chunkText.mock.calls[0]?.[3]).toBe('')
+    expect(chunkText.mock.calls[0]?.[3]?.textPrefix).toBe('')
     expect(embedBatch).toHaveBeenCalledWith(['Body.'], 'document')
   })
 
@@ -219,5 +219,37 @@ describe('buildChunksAndEmbeddings heading prefix', () => {
       [`Title: Guide\n\nSection: Deploy\nSection: Verify\n\n${text}`],
       'document'
     )
+  })
+})
+
+describe('Indexing short semantic groups', () => {
+  const embedder = {
+    embedBatch: async (texts: string[]) =>
+      texts.map((_text, i) => texts.map((_, j) => Number(i === j))),
+  }
+
+  it('keeps a short fact with its explanation and stops at the next section', async () => {
+    const first = 'Retention is 90 days. The archive is removed automatically.'
+    const second = '## Export\nChoose a destination before starting the export operation.'
+    const sourceMap = { headings: [{ offset: first.length + 1, text: 'Export', level: 2 }] }
+    const { chunks } = await buildChunksAndEmbeddings(
+      `${first}\n${second}`,
+      new SemanticChunker(),
+      embedder,
+      { sourceMap }
+    )
+    expect(chunks.map((c) => c.text)).toEqual([first, second.replace('\n', ' ')])
+    expect(chunks[0]?.sourceContext?.headingPaths).toEqual([])
+    expect(chunks[1]?.sourceContext?.headingPaths).toEqual([['Export']])
+  })
+
+  it('keeps separate paragraphs and atomic rows independently retrievable', async () => {
+    const first = 'Servers can resume a stopped transfer without restarting.'
+    const second = 'Weather forecasts are updated at the top of every hour.'
+    const text = `${first}\n\n${second}\nCode: 42`
+    const { chunks } = await buildChunksAndEmbeddings(text, new SemanticChunker(), embedder, {
+      atomicRanges: [{ start: text.indexOf('Code'), end: text.length }],
+    })
+    expect(chunks.map((c) => c.text)).toEqual([first, second, 'Code: 42'])
   })
 })

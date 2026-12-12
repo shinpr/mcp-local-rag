@@ -335,7 +335,12 @@ describe('CLI ingest', () => {
 
     expect(error).toBeUndefined()
     // No title prefix unless EMBED_TITLE_PREFIX is on.
-    expect(mocks.chunkText).toHaveBeenCalledWith(parsedContent, expect.anything(), atomicRanges, '')
+    expect(mocks.chunkText).toHaveBeenCalledWith(
+      parsedContent,
+      expect.anything(),
+      atomicRanges,
+      expect.objectContaining({ textPrefix: '' })
+    )
   })
 
   // --------------------------------------------
