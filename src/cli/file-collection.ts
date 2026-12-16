@@ -1,17 +1,12 @@
-// CLI ingest file collection.
-//
-// Resolves the positional ingest path into the concrete list of supported
-// files to ingest. Single-file mode validates the extension; directory mode
-// confirms the path is inside a configured root and delegates the bounded
-// BFS walk to `bfsCollectSupportedFiles`. Out-of-root directory targets exit
-// the process (preserved from the original inline implementation).
+// Explicit files honor IGNORE_PATHS. Directory targets use the bounded scan
+// after checking containment in a configured root.
 
 import { realpath, stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 
 import { SUPPORTED_EXTENSIONS } from '../parser/index.js'
 import { MAX_SCAN_DEPTH } from '../utils/limits.js'
-import { bfsCollectSupportedFiles, type ScanExclusion } from '../utils/scan.js'
+import { bfsCollectSupportedFiles, isIgnoredIngestFile, type ScanExclusion } from '../utils/scan.js'
 
 export async function collectFiles(
   targetPath: string,
@@ -29,8 +24,11 @@ export async function collectFiles(
       )
       return []
     }
-    // Store the resolve()'d path (the DB key), not realpath — path policy:
-    // realpath only at the security boundary, resolve() everywhere user-facing.
+    if (await isIgnoredIngestFile(resolved, exclusion.ignore)) {
+      console.error(`Error: File excluded by IGNORE_PATHS: ${resolved}`)
+      process.exit(1)
+    }
+    // Keep the requested path as the DB key even when it follows a symlink.
     return [resolved]
   }
 

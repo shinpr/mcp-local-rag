@@ -281,7 +281,8 @@ used; roots from different sources are not merged. Invalid `BASE_DIRS` is an err
 To keep files out of the index, set `IGNORE_PATHS` to a JSON array of glob patterns, for example
 `IGNORE_PATHS='["plugs/**","**/*.draft.md"]'`. Each pattern is matched against the file's path
 relative to the root that contains it, written with `/` on every OS. `ingest`, `list`, and `sync`
-skip matching files when they scan a directory, and `sync` removes any that are already indexed.
+skip matching files during directory scans. MCP `ingest_file` and CLI `ingest <file>` reject a
+matching file even if you name it explicitly. A full `sync` removes previously indexed matches.
 Invalid `IGNORE_PATHS` is an error.
 
 </details>

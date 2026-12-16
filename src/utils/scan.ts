@@ -17,7 +17,7 @@ import { isInScope, isUnderOrEqual, shouldVisitDir } from './scope-match.js'
 import { errorCode } from './type-guards.js'
 
 /**
- * Canonical identity key for the `list`/`list_files` cross-reference: a file's
+ * Canonical identity for file matching: a file's
  * realpath, falling back to the input path when realpath fails (orphaned or
  * raw-data entries). Matching ingested DB entries against scanned files by this
  * key recognizes the same physical file across symlinked spellings (prefix or
@@ -104,6 +104,25 @@ const SUBTREE_SUFFIX = '/**'
 function ancestorDirectories(relativePath: string): string[] {
   const segments = relativePath.split('/')
   return segments.slice(1).map((_, index) => segments.slice(0, index + 1).join('/'))
+}
+
+/**
+ * Single-file ingest follows symlinks. Check both the requested name and its
+ * target without changing the path used as the document key.
+ */
+export async function isIgnoredIngestFile(
+  filePath: string,
+  ignore: ScanExclusion['ignore']
+): Promise<boolean> {
+  if (!ignore?.patterns.length) {
+    return false
+  }
+  const requested = resolve(filePath)
+  if (matchesIgnorePattern(requested, ignore)) {
+    return true
+  }
+  const target = await realpathForMatch(filePath)
+  return target !== requested && matchesIgnorePattern(target, ignore)
 }
 
 /**

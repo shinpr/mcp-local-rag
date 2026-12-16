@@ -275,6 +275,20 @@ describe('CLI ingest', () => {
   // --------------------------------------------
   // Single file ingest
   // --------------------------------------------
+  it('rejects a single file matching IGNORE_PATHS relative to its configured root', async () => {
+    const root = resolve('/tmp/test')
+    const filePath = resolve(root, 'drafts', 'plan.md')
+    mocks.stat.mockResolvedValue(mockFileStat())
+    vi.stubEnv('IGNORE_PATHS', '["drafts/**"]')
+    try {
+      const { output, error } = await captureStderr(() => runIngest(['--base-dir', root, filePath]))
+      expect(expectError(error).message).toBe('process.exit(1)')
+      expect(output.join('\n')).toContain('IGNORE_PATHS')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('should parse, chunk, embed, delete, insert, and optimize once for a single file', async () => {
     // Arrange
     const filePath = resolve('/tmp/test/document.md')

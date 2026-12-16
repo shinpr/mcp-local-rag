@@ -70,6 +70,7 @@ import {
   buildScanExclusion,
   canonicalizeRequestedPath,
   classifyRequestedPath,
+  isIgnoredIngestFile,
   type ScanExclusion,
 } from '../utils/scan.js'
 import { nonAbsolutePrefixes } from '../utils/scope-match.js'
@@ -432,9 +433,8 @@ export class RAGServer {
       CallToolRequestSchema,
       async (request: { params: { name: string; arguments?: unknown } }) => {
         const toolName = request.params.name
-        // The mutation guard sits here, on the external dispatch path only, so
-        // an internal call such as `handleIngestData` -> `handleIngestFile`
-        // cannot reacquire it and self-deadlock.
+        // Only external dispatch acquires the guard. Internal ingestion runs
+        // under the calling tool's mutation slot.
         if (MUTATION_TOOLS.has(toolName)) {
           const overlap = this.acquireMutation()
           if (overlap !== null) {
@@ -627,20 +627,18 @@ export class RAGServer {
     return { content: this.withWarnings(content) }
   }
 
-  /**
-   * `options.skipOptimize` is internal: sync compacts once per run, so its reuse
-   * of this handler must not compact once per file (a 100-file sync would
-   * otherwise perform 101 compactions). The tools omit it and compact per call.
-   */
-  async handleIngestFile(
-    raw: unknown,
-    options: { skipOptimize?: boolean; images?: boolean } = {}
-  ): Promise<{ content: RagTextContentBlock[] }> {
-    const result = await this.ingestFile(parseIngestFileInput(raw), options)
-    // Insertion has committed. Maintenance errors must not restore old rows.
-    if (options.skipOptimize !== true) {
-      await this.vectorStore.optimize()
+  async handleIngestFile(raw: unknown): Promise<{ content: RagTextContentBlock[] }> {
+    const args = parseIngestFileInput(raw)
+    if (await isIgnoredIngestFile(args.filePath, this.scanExclusion.ignore)) {
+      throw new ValidationError(`File excluded by IGNORE_PATHS: ${args.filePath}`)
     }
+    const result = await this.ingestFile(args)
+    return this.finishIngest(result)
+  }
+
+  private async finishIngest(result: IngestResult): Promise<{ content: RagTextContentBlock[] }> {
+    // Insertion has committed. Maintenance errors must not restore old rows.
+    await this.vectorStore.optimize()
     return {
       content: this.withWarnings([
         {
@@ -854,17 +852,9 @@ export class RAGServer {
     }
   }
 
-  /**
-   * Saves raw content under raw-data and re-enters `handleIngestFile`. HTML is
-   * reduced to its main content and converted to Markdown first, so chunking
-   * sees prose rather than markup.
-   */
   async handleIngestData(args: IngestDataInput): Promise<{ content: RagTextContentBlock[] }> {
-    // ingest_data writes only under `dbPath`/raw-data and never reads a
-    // configured `baseDir`, so it stays callable in degraded mode: a user with
-    // invalid BASE_DIRS can still capture raw-data while diagnosing. The
-    // internal `handleIngestFile` call takes a generated raw-data path, which
-    // routes around `parser.validateFilePath`.
+    // Generated raw-data paths are internal storage. They remain usable even
+    // when BASE_DIRS is invalid or IGNORE_PATHS excludes Markdown files.
     let contentToSave = args.content
     let title: string | null = null
 
@@ -911,7 +901,7 @@ export class RAGServer {
       })
     )
 
-    let result: { content: RagTextContentBlock[] }
+    let result: IngestResult
     try {
       await saveRawData(this.dbPath, args.metadata.source, contentToSave)
       await saveMetaJson(rawDataPath, {
@@ -920,7 +910,7 @@ export class RAGServer {
         format: args.metadata.format,
       })
       console.error(`Saved raw data: ${args.metadata.source} -> ${rawDataPath}`)
-      result = await this.handleIngestFile({ filePath: rawDataPath }, { skipOptimize: true })
+      result = await this.ingestFile({ filePath: rawDataPath })
     } catch (ingestError) {
       const restored = await Promise.allSettled(
         previousArtifacts.map(async ({ path, content }) => {
@@ -949,8 +939,7 @@ export class RAGServer {
     }
     // Both artifacts and index now describe the replacement. A maintenance
     // failure remains visible to the caller without undoing committed content.
-    await this.vectorStore.optimize()
-    return result
+    return this.finishIngest(result)
   }
 
   /**

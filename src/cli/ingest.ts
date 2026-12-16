@@ -91,6 +91,7 @@ const INGEST_DEFAULTS = {
 const HELP_TEXT = `Usage: mcp-local-rag [global-options] ingest [options] <path>
 
 Ingest a single file or all supported files under a directory.
+IGNORE_PATHS rejects matching single files and skips matches during directory scans.
 
 Options:
   --base-dir <path>          Base directory for documents (repeatable: pass once per root; default: BASE_DIRS/BASE_DIR env or cwd)
