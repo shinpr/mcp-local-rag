@@ -41,7 +41,7 @@ export const toolDefinitions: Tool[] = [
   {
     name: 'ingest_file',
     description:
-      'Ingest a document file (PDF, DOCX, TXT, MD) into the vector database. Path must be absolute; re-ingesting the same path replaces its existing data. Returns { filePath, chunkCount, timestamp, fileTitle }.',
+      'Ingest a document file (PDF, DOCX, TXT, MD) into the vector database. The absolute path must not match IGNORE_PATHS. Re-ingesting the same path replaces its existing data. Returns { filePath, chunkCount, timestamp, fileTitle }.',
     inputSchema: {
       type: 'object',
       properties: {

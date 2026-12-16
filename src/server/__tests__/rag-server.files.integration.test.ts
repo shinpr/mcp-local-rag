@@ -121,7 +121,7 @@ describe('AC-007: File Management', () => {
     expect(status.uptime).toBeGreaterThan(0)
   })
 
-  describe('System-managed path exclusion from list_files', () => {
+  describe('File exclusions', () => {
     let excludeServer: RAGServer
     const excludeTestBase = resolve('./tmp/test-exclude-base')
     const excludeTestDb = resolve(excludeTestBase, 'lancedb')
@@ -140,7 +140,7 @@ describe('AC-007: File Management', () => {
       writeFileSync(resolve(excludeTestBase, 'docs', 'notes.txt'), 'Notes in docs subdirectory')
       writeFileSync(
         resolve(excludeTestBase, 'docs', 'plan.draft.txt'),
-        'Draft matching IGNORE_PATHS'
+        'This draft contains enough text to be indexed if the exclusion rule is ignored. '.repeat(5)
       )
 
       excludeServer = new RAGServer(
@@ -150,7 +150,7 @@ describe('AC-007: File Management', () => {
           cacheDir: testModelCacheDir(excludeTestCache),
           baseDir: excludeTestBase,
           maxFileSize: 100 * 1024 * 1024,
-          ignorePatterns: ['**/*.draft.txt'],
+          ignorePatterns: ['docs/*.draft.txt', '**/*.md'],
         })
       )
 
@@ -158,6 +158,7 @@ describe('AC-007: File Management', () => {
     }, 120000)
 
     afterAll(async () => {
+      await excludeServer.close()
       rmSync(excludeTestBase, { recursive: true, force: true })
     })
 
@@ -182,6 +183,24 @@ describe('AC-007: File Management', () => {
 
       expect(filePaths).toContain(resolve(excludeTestBase, 'docs', 'notes.txt'))
       expect(filePaths).not.toContain(resolve(excludeTestBase, 'docs', 'plan.draft.txt'))
+    })
+
+    it('rejects an ignored ingest_file without adding documents or chunks', async () => {
+      const filePath = resolve(excludeTestBase, 'docs', 'plan.draft.txt')
+      const before = JSON.parse((await excludeServer.handleStatus()).content[0].text)
+
+      await expect(excludeServer.handleIngestFile({ filePath })).rejects.toThrow(/IGNORE_PATHS/)
+
+      const after = JSON.parse((await excludeServer.handleStatus()).content[0].text)
+      expect(after.documentCount).toBe(before.documentCount)
+      expect(after.chunkCount).toBe(before.chunkCount)
+    })
+
+    it('rejects an ignored file reached through a directory alias', async () => {
+      const alias = resolve(excludeTestBase, 'alias')
+      symlinkSync(resolve(excludeTestBase, 'docs'), alias, 'junction')
+      const filePath = resolve(alias, 'plan.draft.txt')
+      await expect(excludeServer.handleIngestFile({ filePath })).rejects.toThrow(/IGNORE_PATHS/)
     })
 
     it('raw-data .md files inside dbPath excluded from files array', async () => {
