@@ -38,6 +38,19 @@ describe('skills install', () => {
     return join(target, 'mcp-local-rag')
   }
 
+  it('installs the Antigravity skill in the workspace by default', () => {
+    const cwd = process.cwd()
+    try {
+      process.chdir(root)
+      run(['--antigravity'])
+      const installed = join(root, '.agents', 'skills', 'mcp-local-rag')
+      expect(existsSync(join(installed, 'SKILL.md'))).toBe(true)
+      expect(readdirSync(join(installed, 'references')).sort()).toEqual(sourceReferences())
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+
   it('installs every reference the repository ships', () => {
     const installed = install()
 
