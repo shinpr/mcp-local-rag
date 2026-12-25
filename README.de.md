@@ -254,6 +254,8 @@ an und starte den Client neu.
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+npx mcp-local-rag skills install --antigravity
+npx mcp-local-rag skills install --antigravity --global
 ```
 
 Die installierten Skills behandeln Abfrageformulierung, Trefferverfeinerung und HTML-Import.

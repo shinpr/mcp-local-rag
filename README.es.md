@@ -253,6 +253,8 @@ formular consultas e incorporar contenido:
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+npx mcp-local-rag skills install --antigravity
+npx mcp-local-rag skills install --antigravity --global
 ```
 
 Las habilidades instaladas cubren la formulación de consultas, el refinamiento de resultados y

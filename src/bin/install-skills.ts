@@ -3,6 +3,7 @@
  *
  * Installs skills to various AI coding assistants:
  * - Claude Code (project or global)
+ * - Antigravity CLI (project or global)
  * - OpenAI Codex
  * - Custom path
  *
@@ -37,6 +38,8 @@ const CODEX_HOME = process.env['CODEX_HOME'] || join(homedir(), '.codex')
 const TARGETS = {
   'claude-code-project': './.claude/skills/mcp-local-rag',
   'claude-code-global': join(homedir(), '.claude', 'skills', 'mcp-local-rag'),
+  'antigravity-project': './.agents/skills/mcp-local-rag',
+  'antigravity-global': join(homedir(), '.gemini', 'config', 'skills', 'mcp-local-rag'),
   'codex-project': './.codex/skills/mcp-local-rag',
   'codex-global': join(CODEX_HOME, 'skills', 'mcp-local-rag'),
 } as const
@@ -46,7 +49,7 @@ const TARGETS = {
 // ============================================
 
 interface Options {
-  target: 'claude-code-project' | 'claude-code-global' | 'codex-project' | 'codex-global' | 'custom'
+  target: keyof typeof TARGETS | 'custom'
   customPath?: string
   help: boolean
 }
@@ -67,14 +70,16 @@ function parseArgs(args: string[]): Options {
         break
 
       case '--claude-code':
-        // Check for --global flag
+      case '--antigravity': {
+        const clients = { '--claude-code': 'claude-code', '--antigravity': 'antigravity' } as const
         if (args[i + 1] === '--global') {
-          options.target = 'claude-code-global'
-          i++ // Skip next arg
+          options.target = `${clients[arg]}-global`
+          i++
         } else {
-          options.target = 'claude-code-project'
+          options.target = `${clients[arg]}-project`
         }
         break
+      }
 
       case '--codex':
         // Check for --project or --global flag
@@ -131,6 +136,9 @@ Options:
   --claude-code --global Install to user-level Claude Code skills
                          (~/.claude/skills/)
 
+  --antigravity          Install to this project's .agents/skills/
+  --antigravity --global Install to ~/.gemini/config/skills/
+
   --codex                Install to user-level Codex skills (default)
                          ($CODEX_HOME/skills/ or ~/.codex/skills/)
 
@@ -147,6 +155,7 @@ Options:
 Examples:
   npx mcp-local-rag skills install --claude-code
   npx mcp-local-rag skills install --claude-code --global
+  npx mcp-local-rag skills install --antigravity
   npx mcp-local-rag skills install --codex
   npx mcp-local-rag skills install --codex --project
   npx mcp-local-rag skills install --path ./my-skills/
