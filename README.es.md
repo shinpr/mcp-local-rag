@@ -253,6 +253,7 @@ formular consultas e incorporar contenido:
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+agy plugin install https://github.com/shinpr/mcp-local-rag
 ```
 
 Las habilidades instaladas cubren la formulación de consultas, el refinamiento de resultados y

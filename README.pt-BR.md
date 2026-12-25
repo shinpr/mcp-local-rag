@@ -251,6 +251,7 @@ consultas e na importação de conteúdo:
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+agy plugin install https://github.com/shinpr/mcp-local-rag
 ```
 
 As skills instaladas cobrem formulação de consultas, refinamento de resultados e importação de

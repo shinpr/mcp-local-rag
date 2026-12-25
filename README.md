@@ -246,6 +246,7 @@ then restart the client.
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+agy plugin install https://github.com/shinpr/mcp-local-rag
 ```
 
 Installed skills cover query formulation, result refinement, and HTML ingestion. Ask the

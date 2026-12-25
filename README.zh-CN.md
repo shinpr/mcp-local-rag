@@ -214,6 +214,7 @@ npx mcp-local-rag --db-path /new/project/lancedb relocate --from /old/project --
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+agy plugin install https://github.com/shinpr/mcp-local-rag
 ```
 
 安装的技能涵盖查询写法、结果优化和 HTML 导入。如果技能没有自动启用，请明确要求助手使用 mcp-local-rag 技能。

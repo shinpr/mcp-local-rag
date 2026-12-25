@@ -254,6 +254,7 @@ an und starte den Client neu.
 npx mcp-local-rag skills install --claude-code
 npx mcp-local-rag skills install --claude-code --global
 npx mcp-local-rag skills install --codex
+agy plugin install https://github.com/shinpr/mcp-local-rag
 ```
 
 Die installierten Skills behandeln Abfrageformulierung, Trefferverfeinerung und HTML-Import.

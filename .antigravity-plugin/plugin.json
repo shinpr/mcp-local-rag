@@ -1,0 +1,5 @@
+{
+  "name": "mcp-local-rag",
+  "version": "0.24.1",
+  "description": "Search and maintain a local document index with mcp-local-rag."
+}
