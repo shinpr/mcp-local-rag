@@ -2,6 +2,7 @@
 // - Detects and removes repeating patterns across pages
 // - Semantic similarity-based header/footer detection (sentence-level)
 
+import { cosineSimilarity } from '../chunker/cosine-similarity.js'
 import type { EmbedderInterface } from '../chunker/semantic-chunker.js'
 import { splitIntoSentenceUnits } from '../chunker/sentence-splitter.js'
 
@@ -295,34 +296,6 @@ function splitItemsIntoSentencesWithY(
 // ============================================
 // Sentence-Level Header/Footer Detection
 // ============================================
-
-/**
- * Calculate cosine similarity between two vectors
- */
-function cosineSimilarity(vec1: number[], vec2: number[]): number {
-  if (vec1.length !== vec2.length || vec1.length === 0) {
-    return 0
-  }
-
-  let dotProduct = 0
-  let norm1 = 0
-  let norm2 = 0
-
-  for (let i = 0; i < vec1.length; i++) {
-    const v1 = vec1[i] ?? 0
-    const v2 = vec2[i] ?? 0
-    dotProduct += v1 * v2
-    norm1 += v1 * v1
-    norm2 += v2 * v2
-  }
-
-  const denominator = Math.sqrt(norm1) * Math.sqrt(norm2)
-  if (denominator === 0) {
-    return 0
-  }
-
-  return dotProduct / denominator
-}
 
 /**
  * Median pairwise similarity — median rather than mean so one page with

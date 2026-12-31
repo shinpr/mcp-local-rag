@@ -228,8 +228,16 @@ describe('Indexing short semantic groups', () => {
       texts.map((_text, i) => texts.map((_, j) => Number(i === j))),
   }
 
-  it('keeps a short fact with its explanation and stops at the next section', async () => {
-    const first = 'Retention is 90 days. The archive is removed automatically.'
+  it('indexes a trailing fact with its explanation before the next heading', async () => {
+    // The explanation is already long enough to stand alone. The short
+    // retention rule would be filtered out if it could only join forward.
+    const first = [
+      'The archive contains all completed transfers and their metadata.',
+      'Administrators can retrieve the original files from the dashboard.',
+      'Archived files remain available even when a project has been closed.',
+      'The same retention period applies to all the files in an archive.',
+      'Retention is 90 days.',
+    ].join(' ')
     const second = '## Export\nChoose a destination before starting the export operation.'
     const sourceMap = { headings: [{ offset: first.length + 1, text: 'Export', level: 2 }] }
     const { chunks } = await buildChunksAndEmbeddings(

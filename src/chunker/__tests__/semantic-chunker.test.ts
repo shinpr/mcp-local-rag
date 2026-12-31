@@ -1,15 +1,6 @@
-// Semantic Chunker Unit Test
-// Created: 2025-12-27
-// Purpose: Verify Max-Min semantic chunking algorithm
-
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TextChunk } from '../index.js'
-import {
-  DEFAULT_MIN_CHUNK_LENGTH,
-  isGarbageChunk,
-  SemanticChunker,
-  type SemanticChunkerConfig,
-} from '../semantic-chunker.js'
+import { type EmbedderInterface, isGarbageChunk, SemanticChunker } from '../semantic-chunker.js'
 import {
   denseScriptChunks,
   denseScriptDocument,
@@ -18,36 +9,13 @@ import {
   latinDocument,
 } from './main-boundary-fixture.js'
 
-// Mock embedder interface
-interface MockEmbedder {
-  embedBatch(texts: string[]): Promise<number[][]>
-}
-
 describe('SemanticChunker', () => {
   let chunker: SemanticChunker
-  let mockEmbedder: MockEmbedder
-
-  // Helper to create mock embeddings with controlled similarity
-  // Vectors are normalized (magnitude = 1) for cosine similarity
-  function createMockEmbedding(values: number[]): number[] {
-    const magnitude = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0))
-    return values.map((v) => v / magnitude)
-  }
+  let mockEmbedder: EmbedderInterface
 
   beforeEach(() => {
-    // Default config based on paper recommendations
-    const config: SemanticChunkerConfig = {
-      hardThreshold: 0.6,
-      initConst: 1.5,
-      c: 0.9,
-      minChunkLength: 50,
-    }
-    chunker = new SemanticChunker(config)
-
-    // Mock embedder that returns predictable embeddings
-    mockEmbedder = {
-      embedBatch: vi.fn(),
-    }
+    chunker = new SemanticChunker()
+    mockEmbedder = { embedBatch: vi.fn() }
   })
 
   // --------------------------------------------
@@ -67,8 +35,7 @@ describe('SemanticChunker', () => {
     it('should handle single sentence', async () => {
       const text = 'This is a single sentence that is long enough to be a valid chunk on its own.'
 
-      // Mock embedding for the single sentence
-      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([createMockEmbedding([1, 0, 0])])
+      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([[1, 0, 0]])
 
       const result = await chunker.chunkText(text, mockEmbedder)
 
@@ -82,31 +49,23 @@ describe('SemanticChunker', () => {
   // Max-Min algorithm behavior
   // --------------------------------------------
   describe('Max-Min algorithm', () => {
-    it('should split on semantic boundaries', async () => {
-      const text = `Topic A sentence one. Topic A sentence two. Topic A sentence three.
-Topic B is completely different. Topic B continues here.`
-
-      // Mock embeddings: Topic A sentences similar, Topic B sentences similar, but A and B different
-      // A1-A2 ≈ 0.98, A2-A3 ≈ 0.97, A3-B1 ≈ 0 (semantic shift), B1-B2 ≈ 0.98
+    it('compares the best match against a threshold set by the weakest pair', async () => {
+      const backups = 'A backup is made every night. The backup expires in one week.'
+      const access =
+        'Access requires a hardware key. Enrollment is available online. Register a device first. Use a hardware key to sign in.'
       vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([
-        createMockEmbedding([1, 0, 0]),
-        createMockEmbedding([0.98, 0.1, 0]),
-        createMockEmbedding([0.95, 0.15, 0]),
-        createMockEmbedding([0, 0, 1]), // Big semantic shift
-        createMockEmbedding([0.1, 0, 0.98]),
+        [4, -5],
+        [4, -5],
+        [1, 0], // 0.625 falls below the cohesive backup pair's 0.79 threshold.
+        [2, 3], // 0.55 is enough for the first pair in the access group.
+        [2, 1],
+        // Only the first access sentence matches: 0.625 clears 0.60 (min) but not 0.66 (mean).
+        [4, -5],
       ])
 
-      const result = await chunker.chunkText(text, mockEmbedder)
+      const chunks = await chunker.chunkText([backups, access].join(' '), mockEmbedder)
 
-      // Should detect the semantic boundary between Topic A and Topic B
-      // Result: 2 chunks - Topic A (3 sentences) and Topic B (2 sentences)
-      expect(result).toHaveLength(2)
-
-      // Verify chunk contents
-      expect(result[0]?.text).toContain('Topic A')
-      expect(result[0]?.text).not.toContain('Topic B')
-      expect(result[1]?.text).toContain('Topic B')
-      expect(result[1]?.text).not.toContain('Topic A')
+      expect(chunks.map((chunk) => chunk.text)).toEqual([backups, access])
     })
   })
 
@@ -118,18 +77,16 @@ Topic B is completely different. Topic B continues here.`
       // Create chunker with very high threshold (forces more splits)
       const strictChunker = new SemanticChunker({
         hardThreshold: 0.95,
-        initConst: 1.5,
-        c: 0.9,
         minChunkLength: 10,
       })
 
       const text = 'First sentence here. Second sentence here. Third sentence here.'
 
-      // Similarities: 1-2 ≈ 0.8, 2-3 ≈ 0.7 (both below 0.95 threshold)
+      // The first pair passes the relaxed threshold; the third misses 0.95.
       vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([
-        createMockEmbedding([1, 0, 0]),
-        createMockEmbedding([0.8, 0.2, 0]), // Below 0.95 threshold
-        createMockEmbedding([0.6, 0.4, 0]), // Below 0.95 threshold
+        [1, 0, 0],
+        [0.8, 0.2, 0],
+        [0.6, 0.4, 0], // Below 0.95 threshold
       ])
 
       const result = await strictChunker.chunkText(text, mockEmbedder)
@@ -143,31 +100,26 @@ Topic B is completely different. Topic B continues here.`
       expect(result[1]?.text).not.toContain('Second sentence')
     })
 
-    it('should filter chunks shorter than minChunkLength', async () => {
-      const chunkerWithHighMin = new SemanticChunker({
-        hardThreshold: 0.6,
-        initConst: 1.5,
-        c: 0.9,
-        minChunkLength: 100,
-      })
-
-      const text = 'Short. Also short.'
-
+    it('filters prose against the configured minimum, not the default', async () => {
+      const short = 'The archive contains all completed transfers and their metadata.'
+      const long =
+        'Administrators can retrieve the original files from the dashboard even after the project has been closed.'
       vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([
-        createMockEmbedding([1, 0, 0]),
-        createMockEmbedding([0, 1, 0]),
+        [1, 0],
+        [0, 1],
       ])
 
-      const result = await chunkerWithHighMin.chunkText(text, mockEmbedder)
+      const result = await new SemanticChunker({ minChunkLength: 100 }).chunkText(
+        `${short} ${long}`,
+        mockEmbedder
+      )
 
-      // Orthogonal sentences split into two chunks, both < minChunkLength (100),
-      // so every chunk is filtered out → empty result.
-      expect(result).toHaveLength(0)
+      expect(result.map((chunk) => chunk.text)).toEqual([long])
     })
 
     it('should retain a short atomic row without changing ordinary prose filtering', async () => {
       const shortRow = 'Code: 42'
-      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([createMockEmbedding([1, 0, 0])])
+      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([[1, 0, 0]])
 
       await expect(chunker.chunkText(shortRow, mockEmbedder)).resolves.toEqual([])
       await expect(
@@ -177,7 +129,7 @@ Topic B is completely different. Topic B continues here.`
 
     it('should embed and persist a multi-sentence atomic row as one unit', async () => {
       const row = 'Field: 42\nDescription: First sentence. Second sentence.'
-      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([createMockEmbedding([1, 0, 0])])
+      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([[1, 0, 0]])
 
       const result = await chunker.chunkText(row, mockEmbedder, [{ start: 0, end: row.length }])
 
@@ -191,7 +143,7 @@ Topic B is completely different. Topic B continues here.`
       const after = 'Context after the table row is also intentionally long enough.'
       const text = `${before}\n\n${row}\n\n${after}`
       const rowStart = before.length + 2
-      const embedding = createMockEmbedding([1, 0, 0])
+      const embedding = [1, 0, 0]
       vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([embedding, embedding, embedding])
 
       const result = await chunker.chunkText(text, mockEmbedder, [
@@ -211,7 +163,7 @@ Topic B is completely different. Topic B continues here.`
 
     it('should continue applying the garbage filter to atomic ranges', async () => {
       const decoration = '--------'
-      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([createMockEmbedding([1, 0, 0])])
+      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([[1, 0, 0]])
 
       const result = await chunker.chunkText(decoration, mockEmbedder, [
         { start: 0, end: decoration.length },
@@ -228,13 +180,12 @@ Topic B is completely different. Topic B continues here.`
       const envelopeChunker = new SemanticChunker({
         hardThreshold: 0.99,
         initConst: 0.1,
-        c: 0.9,
         minChunkLength: 1,
       })
       vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([
-        createMockEmbedding([1, 0, 0]),
-        createMockEmbedding([0, 1, 0]),
-        createMockEmbedding([0, 0, 1]),
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
       ])
 
       const result = await envelopeChunker.chunkText(source, mockEmbedder, [
@@ -277,71 +228,78 @@ Topic B is completely different. Topic B continues here.`
     })
   })
 
-  // --------------------------------------------
-  // Cosine similarity calculation
-  // --------------------------------------------
-  describe('Cosine similarity', () => {
-    it('should correctly calculate similarity between identical vectors', () => {
-      const vec = createMockEmbedding([1, 2, 3])
-      const similarity = chunker.cosineSimilarity(vec, vec)
-      expect(similarity).toBeCloseTo(1.0, 5)
-    })
-
-    it('should correctly calculate similarity between orthogonal vectors', () => {
-      const vec1 = createMockEmbedding([1, 0, 0])
-      const vec2 = createMockEmbedding([0, 1, 0])
-      const similarity = chunker.cosineSimilarity(vec1, vec2)
-      expect(similarity).toBeCloseTo(0.0, 5)
-    })
-
-    it('should correctly calculate similarity between opposite vectors', () => {
-      const vec1 = [1, 0, 0]
-      const vec2 = [-1, 0, 0]
-      const similarity = chunker.cosineSimilarity(vec1, vec2)
-      expect(similarity).toBeCloseTo(-1.0, 5)
-    })
+  it.each([
+    { direction: 'identical', vector: [2, 0], expected: 1 },
+    { direction: 'orthogonal', vector: [0, 1], expected: 0 },
+    { direction: 'opposite', vector: [-1, 0], expected: -1 },
+  ])('computes cosine similarity for $direction directions', ({ vector, expected }) => {
+    expect(chunker.cosineSimilarity([2, 0], vector)).toBeCloseTo(expected, 5)
   })
 
-  // --------------------------------------------
-  // Boundary value tests (MAX_SENTENCES=15)
-  // --------------------------------------------
-  describe('Boundary values', () => {
-    it('should handle exactly MAX_SENTENCES (15) sentences without split', async () => {
-      // Create 15 sentences with high similarity (should stay in one chunk)
-      const sentences = Array.from({ length: 15 }, (_, i) => `Similar sentence number ${i + 1}.`)
-      const text = sentences.join(' ')
+  describe('Indexing short groups', () => {
+    // At 250 characters neither neighbor initiates a merge. Their touching
+    // sentences point along the x and y axes, but have different magnitudes.
+    const left = '. Left edge.'.padStart(250, 'L')
+    const right = 'Right edge. '.padEnd(250, 'R')
+    const note = 'A short note. A follow-up.'
+    const context = { textPrefix: '', headings: [] }
 
-      // All embeddings are similar (high cosine similarity)
-      const embeddings = Array.from({ length: 15 }, () => createMockEmbedding([1, 0, 0]))
-      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue(embeddings)
+    // Both scores are positive, so the sign of one score cannot decide the winner.
+    // In the first case the raw dot product would incorrectly favor the right.
+    it.each([
+      {
+        direction: 'left',
+        first: [2, 3, 8],
+        last: [0, 1, 8],
+        expected: [`${left} ${note}`, right],
+      },
+      {
+        direction: 'right',
+        first: [1, 0, 8],
+        last: [3, 2, 8],
+        expected: [left, `${note} ${right}`],
+      },
+      {
+        direction: 'right on a tie',
+        first: [1, 2, 6],
+        last: [2, 1, 6],
+        expected: [left, `${note} ${right}`],
+      },
+    ])(
+      'joins the note to the $direction using the adjacent sentences',
+      async ({ first, last, expected }) => {
+        vi.mocked(mockEmbedder.embedBatch).mockResolvedValue([
+          [3, 0, -4],
+          [1, 0, 0],
+          first,
+          last,
+          [0, 3, 0],
+          [0, 3, 4],
+        ])
+        const source = [left, note, right].join(' ')
+        const chunks = await chunker.chunkText(source, mockEmbedder, [], context)
 
-      const result = await chunker.chunkText(text, mockEmbedder)
+        expect(chunks.map((chunk) => chunk.text)).toEqual(expected)
+        expect(chunks.map((chunk) => source.slice(chunk.sourceStart, chunk.sourceEnd))).toEqual(
+          expected
+        )
+      }
+    )
 
-      // 15 sentences with high similarity → single chunk (at the MAX_SENTENCES limit)
-      expect(result).toHaveLength(1)
-      expect(result[0]?.text).toContain('sentence number 1')
-      expect(result[0]?.text).toContain('sentence number 15')
-    })
+    it('keeps the 15-sentence limit when merging short groups', async () => {
+      const sentences = Array.from({ length: 17 }, (_, i) => `Item number ${i + 1}.`)
+      const embedder = { embedBatch: async (texts: string[]) => texts.map(() => [1, 0]) }
+      const chunks = await new SemanticChunker({ minChunkLength: 1 }).chunkText(
+        sentences.join(' '),
+        embedder,
+        [],
+        context
+      )
 
-    it('should force split at MAX_SENTENCES+1 (16) sentences', async () => {
-      // Create 17 sentences with high similarity (should force split at 15, then 16 and 17 form second chunk)
-      // Using 17 sentences ensures second chunk exceeds minChunkLength (50 chars)
-      const sentences = Array.from({ length: 17 }, (_, i) => `Similar sentence number ${i + 1}.`)
-      const text = sentences.join(' ')
-
-      // All embeddings are identical (maximum similarity)
-      const embeddings = Array.from({ length: 17 }, () => createMockEmbedding([1, 0, 0]))
-      vi.mocked(mockEmbedder.embedBatch).mockResolvedValue(embeddings)
-
-      const result = await chunker.chunkText(text, mockEmbedder)
-
-      // 17 sentences → forced split after 15 → 2 chunks (sentences 1-15, sentences 16-17)
-      expect(result).toHaveLength(2)
-      expect(result[0]?.text).toContain('sentence number 1')
-      expect(result[0]?.text).toContain('sentence number 15')
-      expect(result[0]?.text).not.toContain('sentence number 16')
-      expect(result[1]?.text).toContain('sentence number 16')
-      expect(result[1]?.text).toContain('sentence number 17')
+      expect(chunks.map((chunk) => chunk.text)).toEqual([
+        sentences.slice(0, 15).join(' '),
+        sentences.slice(15).join(' '),
+      ])
     })
   })
 })
@@ -350,123 +308,37 @@ Topic B is completely different. Topic B continues here.`
 // isGarbageChunk tests
 // --------------------------------------------
 describe('isGarbageChunk', () => {
-  describe('should identify garbage', () => {
-    it('should return true for empty string', () => {
-      expect(isGarbageChunk('')).toBe(true)
-    })
-
-    it('should return true for whitespace only', () => {
-      expect(isGarbageChunk('   ')).toBe(true)
-      expect(isGarbageChunk('\n\t')).toBe(true)
-    })
-
-    it('should return true for decoration lines (dashes)', () => {
-      expect(isGarbageChunk('--------')).toBe(true)
-      expect(isGarbageChunk('-----------')).toBe(true)
-    })
-
-    it('should return true for decoration lines (equals)', () => {
-      expect(isGarbageChunk('========')).toBe(true)
-      expect(isGarbageChunk('===========')).toBe(true)
-    })
-
-    it('should return true for decoration lines (asterisks)', () => {
-      expect(isGarbageChunk('********')).toBe(true)
-      expect(isGarbageChunk('***')).toBe(true)
-    })
-
-    it('should return true for mixed decoration characters', () => {
-      expect(isGarbageChunk('---===---')).toBe(true)
-      expect(isGarbageChunk('***---***')).toBe(true)
-    })
-
-    it('should return true for excessive repetition (>80%)', () => {
-      expect(isGarbageChunk('ああああああああああ')).toBe(true) // 100% same char
-    })
+  it('rejects blank or decoration-only lines', () => {
+    for (const text of ['', ' \n\t', '--------', '========', '***---***']) {
+      expect(isGarbageChunk(text), text).toBe(true)
+    }
   })
 
-  describe('should identify valid content', () => {
-    it('should return false for text with alphanumeric', () => {
-      expect(isGarbageChunk('function foo() {}')).toBe(false)
-      expect(isGarbageChunk('Hello World')).toBe(false)
-    })
+  it('keeps text and numbers even among repeated decoration', () => {
+    for (const text of ['/* Section 1 ============ */', '---------7', 'こんにちは']) {
+      expect(isGarbageChunk(text), text).toBe(false)
+    }
+  })
 
-    it('should return false for code with decorations', () => {
-      // These contain alphanumeric characters along with decorations
-      expect(isGarbageChunk('/* Section 1 ============ */')).toBe(false)
-      expect(isGarbageChunk('// ---------- Header ----------')).toBe(false)
-      expect(isGarbageChunk('/* TODO: fix this */')).toBe(false)
-    })
-
-    it('should return false for Japanese text', () => {
-      expect(isGarbageChunk('こんにちは')).toBe(false)
-      expect(isGarbageChunk('日本語のテキスト')).toBe(false)
-    })
-
-    it('should return false for numbers', () => {
-      expect(isGarbageChunk('12345')).toBe(false)
-      expect(isGarbageChunk('2024年')).toBe(false)
-    })
-
-    it('should return false for mixed content', () => {
-      expect(isGarbageChunk('Section 1: Introduction')).toBe(false)
-      expect(isGarbageChunk('Chapter 5 - Summary')).toBe(false)
-    })
+  it('rejects repetition only above 80% for text without ASCII letters or digits', () => {
+    expect(isGarbageChunk('●●●●○')).toBe(false)
+    expect(isGarbageChunk('●●●●●○')).toBe(true)
   })
 })
 
-// --------------------------------------------
-// Measured token containment (stages A and C)
-// --------------------------------------------
 describe('Measured token containment', () => {
-  interface MeasuredEmbedder {
-    embedBatch: (texts: string[]) => Promise<number[][]>
-    getTokenLimit: () => Promise<number | null>
-    countTokens: (texts: string[]) => Promise<number[]>
-  }
-
-  interface EmbedderLog {
-    /** Method names in call order, so stage A can be proven to run before embedding. */
-    calls: string[]
-    /** Every batch handed to `embedBatch`, in call order. */
-    batches: string[][]
-  }
-
-  /** One token per UTF-16 code unit: the cap is then readable as a character count. */
+  const chunker = new SemanticChunker()
   const codeUnitTokens = (text: string): number => text.length
 
-  /**
-   * Identical unit vectors put every unit in one semantic group, which is the
-   * only state where a group can exceed the cap.
-   */
-  function measuredEmbedder(
-    cap: number | null,
-    tokensOf: (text: string) => number = codeUnitTokens
-  ): { embedder: MeasuredEmbedder; log: EmbedderLog } {
-    const log: EmbedderLog = { calls: [], batches: [] }
-    const embedder: MeasuredEmbedder = {
-      embedBatch: (texts) => {
-        log.calls.push('embedBatch')
-        log.batches.push([...texts])
-        return Promise.resolve(texts.map(() => [1, 0]))
-      },
-      getTokenLimit: () => {
-        log.calls.push('getTokenLimit')
-        return Promise.resolve(cap)
-      },
-      countTokens: (texts) => {
-        log.calls.push('countTokens')
-        return Promise.resolve(texts.map(tokensOf))
-      },
+  // Identical embeddings let the token budget, not a topic change, force a split.
+  function measuredEmbedder(cap: number, tokensOf = codeUnitTokens): EmbedderInterface {
+    return {
+      embedBatch: async (texts) => texts.map(() => [1, 0]),
+      getTokenLimit: async () => cap,
+      countTokens: async (texts) => texts.map(tokensOf),
     }
-    return { embedder, log }
   }
 
-  function containmentChunker(minChunkLength = DEFAULT_MIN_CHUNK_LENGTH): SemanticChunker {
-    return new SemanticChunker({ hardThreshold: 0.6, initConst: 1.5, c: 0.9, minChunkLength })
-  }
-
-  /** Independent check of AC-017: spans are ordered and inside the source. */
   function expectOrderedSpans(chunks: TextChunk[], text: string): void {
     let previousEnd = 0
     for (const chunk of chunks) {
@@ -477,35 +349,25 @@ describe('Measured token containment', () => {
     }
   }
 
-  /**
-   * What #203's `chunk.text.length <= 400` assertion approximated: a stored
-   * chunk fits the model's window. Measured, so the check holds for any script
-   * and any tokenizer instead of for the character ratio of one script family.
-   */
-  function expectMeasuredWithinCap(
-    chunks: TextChunk[],
-    cap: number,
-    tokensOf: (text: string) => number = codeUnitTokens
-  ): void {
-    for (const chunk of chunks) {
-      expect(tokensOf(chunk.text)).toBeLessThanOrEqual(cap)
+  function expectWithinCap(inputs: string[], cap: number, tokensOf = codeUnitTokens): void {
+    for (const input of inputs) {
+      expect(tokensOf(input)).toBeLessThanOrEqual(cap)
     }
   }
 
-  it('measures and splits sentence units before the first embedBatch call', async () => {
-    const text = 'abcdefghij'.repeat(12)
-    const { embedder, log } = measuredEmbedder(30)
+  it('embeds the whole sentence in order without exceeding the measured token budget', async () => {
+    // The sentence fits by character count but not by token count.
+    const text = 'BackupsExpireAfterNinetyDays'
+    const cap = 30
+    const tokensOf = (part: string) => 2 * part.length
+    const embedder = measuredEmbedder(cap, tokensOf)
+    const embedBatch = vi.fn(embedder.embedBatch)
 
-    await containmentChunker().chunkText(text, embedder)
+    await chunker.chunkText(text, { ...embedder, embedBatch })
 
-    expect(log.calls.indexOf('countTokens')).toBeLessThan(log.calls.indexOf('embedBatch'))
-    expect(log.batches).toHaveLength(1)
-    expect(log.batches[0]).toEqual([
-      text.slice(0, 30),
-      text.slice(30, 60),
-      text.slice(60, 90),
-      text.slice(90, 120),
-    ])
+    const inputs = embedBatch.mock.calls.flatMap(([batch]) => batch)
+    expect(inputs.join('')).toBe(text)
+    expectWithinCap(inputs, cap, tokensOf)
   })
 
   it('splits an oversized group at unit boundaries only', async () => {
@@ -518,9 +380,10 @@ describe('Measured token containment', () => {
       'Zeta sentence number six.',
     ]
     const text = sentences.join(' ')
-    const { embedder } = measuredEmbedder(60)
+    const cap = 60
+    const embedder = measuredEmbedder(cap)
 
-    const chunks = await containmentChunker().chunkText(text, embedder)
+    const chunks = await chunker.chunkText(text, embedder)
 
     expect(chunks.length).toBeGreaterThan(1)
     for (const chunk of chunks) {
@@ -530,40 +393,48 @@ describe('Measured token containment', () => {
       }
       expect(text.slice(chunk.sourceStart, chunk.sourceEnd)).toBe(chunk.text)
     }
-    expect(chunks.map((chunk) => chunk.text).join(' ')).toBe(text)
+    const bodies = chunks.map((chunk) => chunk.text)
+    expect(bodies.join(' ')).toBe(text)
     expect(chunks.map((chunk) => chunk.index)).toEqual(chunks.map((_, index) => index))
-    expectMeasuredWithinCap(chunks, 60)
+    expectWithinCap(bodies, cap)
     expectOrderedSpans(chunks, text)
   })
 
-  it('returns every piece of a split unit, including a tail under minChunkLength', async () => {
-    const text = `${'abcdefghij'.repeat(6)}abcde`
-    const { embedder } = measuredEmbedder(60)
+  it.each([
+    { kind: 'ordinary', text: 'Each archived report remains available for exactly ninety days.' },
+    {
+      kind: 'atomic',
+      text: 'File: Archive.\nRetention: Keep the original report for ninety days.',
+    },
+  ])(
+    'keeps short pieces of an oversized $kind unit at their original offsets',
+    async ({ kind, text }) => {
+      const ranges = kind === 'atomic' ? [{ start: 0, end: text.length }] : []
+      const cap = 30 // Every piece is shorter than the ordinary admission minimum.
+      // Keep identical embeddings from rejoining the pieces before the length check.
+      const pieceChunker = new SemanticChunker({ initConst: 0.1 })
 
-    const chunks = await containmentChunker().chunkText(text, embedder)
+      const chunks = await pieceChunker.chunkText(text, measuredEmbedder(cap), ranges)
 
-    expect(chunks.map((chunk) => chunk.text).join('')).toBe(text)
-    expect(chunks[chunks.length - 1]?.text).toBe('abcde')
-    for (const chunk of chunks) {
-      expect(text.slice(chunk.sourceStart, chunk.sourceEnd)).toBe(chunk.text)
+      const bodies = chunks.map((chunk) => chunk.text)
+      expect(bodies.join('')).toBe(text)
+      for (const chunk of chunks) {
+        expect(text.slice(chunk.sourceStart, chunk.sourceEnd)).toBe(chunk.text)
+      }
+      expectWithinCap(bodies, cap)
+      expectOrderedSpans(chunks, text)
     }
-    expectMeasuredWithinCap(chunks, 60)
-    expectOrderedSpans(chunks, text)
-  })
+  )
 
   it('leaves text that measures inside the cap unsplit, whatever its script mix', async () => {
-    // #203 cut at 400 characters once 30% of them were CJK, so this fixture —
-    // 457 characters, 32% ideographs — was split there. Measured against the
-    // cap it fits, so it keeps its single-chunk boundary.
-    const text = `Release notes for the 位置窗口 guard: ${'密集文字的容纳以真实词元度量为准 containment keeps prose whole '.repeat(9)}`
-    const { embedder } = measuredEmbedder(512)
+    // Longer than the former 400-character cutoff, but within the measured budget.
+    const text =
+      `Release notes for the 位置窗口 guard: ${'密集文字的容纳以真实词元度量为准 containment keeps prose whole '.repeat(9)}`.trimEnd()
+    const embedder = measuredEmbedder(512)
 
-    const chunks = await containmentChunker().chunkText(text, embedder)
+    const chunks = await chunker.chunkText(text, embedder)
 
-    expect(chunks).toHaveLength(1)
-    expect(chunks[0]?.text.length).toBeGreaterThan(400)
-    expect(text.slice(chunks[0]?.sourceStart, chunks[0]?.sourceEnd)).toBe(chunks[0]?.text)
-    expectMeasuredWithinCap(chunks, 512)
+    expect(chunks).toEqual([{ text, index: 0, sourceStart: 0, sourceEnd: text.length }])
   })
 
   it('stores a grapheme that measures over the cap and keeps chunking the rest', async () => {
@@ -573,11 +444,11 @@ describe('Measured token containment', () => {
     const head = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu.'
     const tail = 'Tail sentence also long enough to be its own ordinary chunk in this fixture.'
     const text = `${head} ${astral}. ${tail}`
-    const { embedder } = measuredEmbedder(30, (piece) =>
+    const embedder = measuredEmbedder(30, (piece) =>
       [...piece].reduce((sum, character) => sum + (character === astral ? 100 : 1), 0)
     )
 
-    const chunks = await containmentChunker().chunkText(text, embedder)
+    const chunks = await chunker.chunkText(text, embedder)
 
     expect(chunks.some((chunk) => chunk.text.includes(astral))).toBe(true)
     const joined = chunks.map((chunk) => chunk.text).join(' ')
@@ -587,65 +458,44 @@ describe('Measured token containment', () => {
   })
 
   it('keeps rejecting an oversized garbage group', async () => {
-    const { embedder } = measuredEmbedder(30)
+    const embedder = measuredEmbedder(30)
 
-    const chunks = await containmentChunker().chunkText('-'.repeat(600), embedder)
+    const chunks = await chunker.chunkText('-'.repeat(600), embedder)
 
     expect(chunks).toEqual([])
   })
 
   it('keeps every piece of a non-garbage unit whose fragments look like noise', async () => {
-    // A long run of one character is garbage on its own, but this unit is not:
-    // the Latin tail takes it under the repetition threshold. The run divides
-    // into more pieces than MAX_SENTENCES, so they reach several groups, and
-    // judging those groups individually used to discard the whole run.
+    // The suffix makes the unit admissible. After splitting, the repeated
+    // prefix alone spans multiple groups that would fail the noise filter.
     const text = `${'\u6f22'.repeat(800)}${'abcdefghijklmnopqrstuvwxyz'.repeat(8)}tail`
     expect(isGarbageChunk(text)).toBe(false)
-    const { embedder } = measuredEmbedder(50)
+    const embedder = measuredEmbedder(50)
 
-    const chunks = await containmentChunker().chunkText(text, embedder)
+    const chunks = await chunker.chunkText(text, embedder)
 
-    const returned = chunks.reduce((total, chunk) => total + chunk.text.length, 0)
-    expect(returned).toBe(text.length)
+    expect(chunks.map((chunk) => chunk.text).join('')).toBe(text)
     expect(chunks[0]?.sourceStart).toBe(0)
     expect(chunks.at(-1)?.sourceEnd).toBe(text.length)
-    expectOrderedSpans(chunks, text)
-  })
-
-  it('splits an oversized atomic range into pieces with exact offsets', async () => {
-    const text = 'abcdefghij'.repeat(9)
-    const { embedder } = measuredEmbedder(30)
-
-    const chunks = await containmentChunker().chunkText(text, embedder, [
-      { start: 0, end: text.length },
-    ])
-
-    expect(chunks.map((chunk) => chunk.text)).toEqual([
-      text.slice(0, 30),
-      text.slice(30, 60),
-      text.slice(60, 90),
-    ])
-    for (const chunk of chunks) {
-      expect(text.slice(chunk.sourceStart, chunk.sourceEnd)).toBe(chunk.text)
-    }
     expectOrderedSpans(chunks, text)
   })
 
   it('budgets for the text prefix the caller will embed each chunk behind', async () => {
     const text = 'abcdefghij'.repeat(6)
     const prefix = 'Title: T\n\n'
-    const { embedder } = measuredEmbedder(30)
+    const cap = 30
+    const embedder = measuredEmbedder(cap)
 
-    const chunks = await containmentChunker().chunkText(text, embedder, [], {
+    const chunks = await chunker.chunkText(text, embedder, [], {
       textPrefix: prefix,
       headings: [],
     })
 
-    expect(chunks.map((chunk) => chunk.text).join('')).toBe(text)
-    expect(chunks.every((chunk) => !chunk.text.startsWith(prefix))).toBe(true)
-    expectMeasuredWithinCap(
-      chunks.map((chunk) => ({ ...chunk, text: prefix + chunk.text })),
-      30
+    const bodies = chunks.map((chunk) => chunk.text)
+    expect(bodies.join('')).toBe(text)
+    expectWithinCap(
+      bodies.map((body) => prefix + body),
+      cap
     )
     expectOrderedSpans(chunks, text)
   })
@@ -691,12 +541,7 @@ describe('Boundary preservation against main', () => {
   it.each(cases)(
     'reproduces main’s chunks for the $document document with $configuration',
     async ({ text, mainChunks, embedder }) => {
-      const chunker = new SemanticChunker({
-        hardThreshold: 0.6,
-        initConst: 1.5,
-        c: 0.9,
-        minChunkLength: DEFAULT_MIN_CHUNK_LENGTH,
-      })
+      const chunker = new SemanticChunker()
 
       const chunks = await chunker.chunkText(text, embedder)
 
