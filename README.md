@@ -178,6 +178,11 @@ You can also ingest a single file or HTML already fetched by the client. To refr
 entry, ingest the document again using the same path or source identifier. `sync` skips unchanged
 files. MCP file paths must be absolute and inside a configured document root.
 
+During ingestion, a short passage can join the text before or after it. When both neighbors
+are eligible, the tool compares the sentences on either side of each boundary and joins the
+closer match. Existing entries keep their original boundaries until you re-ingest them.
+Chunk numbers can change, so use a fresh search result when reading neighboring chunks.
+
 PDF section headings may be inaccurate. Check the original page when you need the exact heading.
 
 <details>

@@ -1,6 +1,7 @@
 // Semantic Chunker implementation using Max-Min algorithm
 // Based on: "Max–Min semantic chunking of documents for RAG application" (Springer, 2025)
 
+import { cosineSimilarity } from './cosine-similarity.js'
 import type { AtomicTextRange, TextChunk } from './index.js'
 import { type SentenceUnit, splitIntoSentenceUnits } from './sentence-splitter.js'
 import {
@@ -54,7 +55,7 @@ export interface EmbedderInterface {
 // ============================================
 
 /**
- * Number of recent sentences to compare in getMinSimilarity.
+ * Number of recent sentences used for the pairwise minimum.
  * Based on Max-Min paper's experimental conditions (median 5 sentences per chunk).
  * Reduces complexity from O(k²) to O(WINDOW_SIZE²) = O(25) = O(1).
  */
@@ -72,7 +73,7 @@ const INDEX_CONTEXT_LENGTH = 250
 /**
  * Garbage chunks, language-agnostically: empty after trimming, only decoration
  * characters (`----`, `====`), or one character repeated over 80% of the text.
- * Anything alphanumeric is kept. Applied after the minChunkLength filter.
+ * Anything alphanumeric is kept.
  */
 export function isGarbageChunk(text: string): boolean {
   const trimmed = text.trim()
@@ -216,46 +217,50 @@ interface IndexContext {
   headings: readonly { offset: number }[]
 }
 
-function canPack(group: SentenceUnit[]): boolean {
-  return (
-    !group.some((unit) => unit.atomic || unit.containmentSplit) && !isGarbageChunk(joinUnits(group))
-  )
+interface EmbeddedUnit extends SentenceUnit {
+  embedding: number[]
 }
 
-/** Enrich short retrieval passages after Max-Min, without changing PDF title extraction. */
-function mergeShortGroups(
-  groups: SentenceUnit[][],
+type SentenceGroup = [EmbeddedUnit, ...EmbeddedUnit[]]
+
+function lastSentence(group: SentenceGroup): EmbeddedUnit {
+  return group.at(-1) ?? group[0]
+}
+
+function canPack(group: SentenceGroup, text = joinUnits(group)): boolean {
+  return !group.some((unit) => unit.atomic || unit.containmentSplit) && !isGarbageChunk(text)
+}
+
+function canAbsorb(neighbor: SentenceGroup, group: SentenceGroup): boolean {
+  return group.length + neighbor.length <= MAX_SENTENCES && canPack(neighbor)
+}
+
+/**
+ * Mark only existing Max-Min boundaries. A break belongs to the first unit
+ * after it, so it survives a merge on either side without rescanning headings.
+ */
+function protectedStarts(
+  groups: readonly SentenceGroup[],
   text: string,
   headings: IndexContext['headings']
-): SentenceUnit[][] {
-  const packed: SentenceUnit[][] = []
+): Set<EmbeddedUnit> {
+  const starts = new Set<EmbeddedUnit>()
   let heading = 0
+  let end = 0
   for (const group of groups) {
-    const previous = packed.at(-1)
-    const end = previous?.at(-1)?.sourceEnd
-    const start = group[0]?.sourceStart
-    if (!previous || end === undefined || start === undefined) {
-      packed.push(group)
-      continue
-    }
+    const first = group[0]
     while ((headings[heading]?.offset ?? Infinity) < end) {
       heading++
     }
-    const paragraph = /\n\s*\n/.test(text.slice(end, start))
     if (
-      (headings[heading]?.offset ?? Infinity) > start &&
-      previous.length + group.length <= MAX_SENTENCES &&
-      !paragraph &&
-      joinUnits(previous).length < INDEX_CONTEXT_LENGTH &&
-      canPack(previous) &&
-      canPack(group)
+      (headings[heading]?.offset ?? Infinity) <= first.sourceStart ||
+      /\n\s*\n/.test(text.slice(end, first.sourceStart))
     ) {
-      previous.push(...group)
-    } else {
-      packed.push(group)
+      starts.add(first)
     }
+    end = lastSentence(group).sourceEnd
   }
-  return packed
+  return starts
 }
 
 /**
@@ -305,7 +310,7 @@ export class SemanticChunker {
   }
 
   /**
-   * Split text into semantically coherent chunks. `textPrefix` is the text the
+   * Split text into semantically coherent chunks. `indexContext.textPrefix` is the text the
    * caller will prepend to each chunk before embedding; it is not added to the
    * returned chunks, but token containment budgets for it.
    */
@@ -315,17 +320,7 @@ export class SemanticChunker {
     atomicRanges: readonly AtomicTextRange[] = [],
     indexContext?: IndexContext
   ): Promise<TextChunk[]> {
-    // Handle empty input
-    if (!text || text.trim().length === 0) {
-      // Supplied ranges are programmer contracts and must fail fast even when
-      // ordinary empty text would otherwise return before sentence splitting.
-      if (atomicRanges.length > 0) {
-        splitIntoSentenceUnits(text, atomicRanges)
-      }
-      return []
-    }
-
-    // Split into sentences
+    // The splitter validates supplied ranges even when the text is empty.
     const sentenceUnits = splitIntoSentenceUnits(text, atomicRanges)
     if (sentenceUnits.length === 0) {
       return []
@@ -334,14 +329,12 @@ export class SemanticChunker {
     const budget = await resolveContainmentBudget(embedder, indexContext?.textPrefix ?? '')
     const units = budget ? await containUnits(sentenceUnits, budget) : sentenceUnits
 
-    // Generate embeddings for all sentences
     const embeddings = await embedder.embedBatch(units.map((unit) => unit.text))
-
-    // Apply Max-Min algorithm to group sentences into chunks
     const sentenceGroups = this.groupSentences(units, embeddings)
 
+    // Only indexing needs passage context. PDF title extraction uses the original groups.
     const groups = indexContext
-      ? mergeShortGroups(sentenceGroups, text, indexContext.headings)
+      ? this.mergeShortGroups(sentenceGroups, text, indexContext.headings)
       : sentenceGroups
     const admitted = groups.filter((group) => this.admitsGroup(group))
     const pieces = budget ? await containGroups(admitted, budget) : admitted
@@ -366,183 +359,101 @@ export class SemanticChunker {
     return group.some((unit) => unit.atomic) || groupText.length >= this.config.minChunkLength
   }
 
-  /**
-   * Group sentences into chunks using Max-Min algorithm
-   */
-  /**
-   * Whether a sentence continues the group being built: `initConst`-scaled
-   * similarity while the group holds one sentence, Max-Min beyond that, and
-   * never past `MAX_SENTENCES`.
-   */
-  private continuesGroup(embedding: number[], groupEmbeddings: number[][]): boolean {
-    if (groupEmbeddings.length === 1) {
-      const firstEmbedding = groupEmbeddings[0]
-      if (!firstEmbedding) {
-        return false
+  /** Keep the embedding with its source unit through both grouping passes. */
+  private groupSentences(units: SentenceUnit[], embeddings: number[][]): SentenceGroup[] {
+    const groups: SentenceGroup[] = []
+    for (const [index, unit] of units.entries()) {
+      const embedding = embeddings[index]
+      if (!embedding) {
+        throw new Error(`Missing embedding for sentence ${index}`)
       }
-      const similarity = this.cosineSimilarity(firstEmbedding, embedding)
-      return this.config.initConst * similarity > this.config.hardThreshold
-    }
-    if (groupEmbeddings.length >= MAX_SENTENCES) {
-      return false
-    }
-    return this.shouldAddToChunk(embedding, groupEmbeddings)
-  }
-
-  private groupSentences(sentences: SentenceUnit[], embeddings: number[][]): SentenceUnit[][] {
-    if (sentences.length === 0) {
-      return []
-    }
-    if (sentences.length === 1) {
-      const sentence = sentences[0]
-      return sentence ? [[sentence]] : []
-    }
-
-    const groups: SentenceUnit[][] = []
-    let currentGroup: SentenceUnit[] = []
-    let currentGroupEmbeddings: number[][] = []
-
-    for (let i = 0; i < sentences.length; i++) {
-      const sentence = sentences[i]
-      const embedding = embeddings[i]
-
-      if (!sentence || !embedding) {
-        continue
+      const sentence = { ...unit, embedding }
+      const current = groups.at(-1)
+      if (current && this.continuesGroup(current, embedding)) {
+        current.push(sentence)
+      } else {
+        groups.push([sentence])
       }
-
-      if (currentGroup.length === 0) {
-        // Start new group with first sentence
-        currentGroup.push(sentence)
-        currentGroupEmbeddings.push(embedding)
-        continue
-      }
-
-      if (this.continuesGroup(embedding, currentGroupEmbeddings)) {
-        currentGroup.push(sentence)
-        currentGroupEmbeddings.push(embedding)
-        continue
-      }
-
-      // Start new group
-      groups.push([...currentGroup])
-      currentGroup = [sentence]
-      currentGroupEmbeddings = [embedding]
     }
-
-    // Don't forget the last group
-    if (currentGroup.length > 0) {
-      groups.push(currentGroup)
-    }
-
     return groups
   }
 
-  /**
-   * Decide if a sentence should be added to the current chunk
-   * Based on Max-Min algorithm from the paper
-   */
-  private shouldAddToChunk(newEmbedding: number[], chunkEmbeddings: number[][]): boolean {
-    // Calculate min similarity within current chunk
-    const minSim = this.getMinSimilarity(chunkEmbeddings)
+  private continuesGroup(group: SentenceGroup, embedding: number[]): boolean {
+    const { initConst, hardThreshold, c } = this.config
+    if (group.length === 1) {
+      return initConst * this.cosineSimilarity(group[0].embedding, embedding) > hardThreshold
+    }
+    if (group.length >= MAX_SENTENCES) {
+      return false
+    }
 
-    // Calculate max similarity between new sentence and chunk
-    const maxSim = this.getMaxSimilarity(newEmbedding, chunkEmbeddings)
-
-    // Calculate dynamic threshold
-    const threshold = this.calculateThreshold(minSim, chunkEmbeddings.length)
-
+    // Max-Min compares the candidate to the whole group, but estimates
+    // internal coherence over only the most recent sentences.
+    const maxSim = Math.max(
+      ...group.map((unit) => this.cosineSimilarity(embedding, unit.embedding))
+    )
+    const sigmoid = 1 / (1 + Math.exp(-group.length))
+    const threshold = Math.max(hardThreshold, c * this.recentMinSimilarity(group) * sigmoid)
     return maxSim > threshold
   }
 
-  /**
-   * Minimum pairwise similarity within a chunk, over the last WINDOW_SIZE
-   * sentences only. The approximation follows the Max-Min paper: recent
-   * sentences are what determine coherence.
-   */
-  private getMinSimilarity(embeddings: number[][]): number {
-    if (embeddings.length < 2) {
-      return 1.0
-    }
-
-    // Only compare the last WINDOW_SIZE embeddings to reduce O(k²) to O(1)
-    const startIdx = Math.max(0, embeddings.length - WINDOW_SIZE)
-    const windowEmbeddings = embeddings.slice(startIdx)
-
-    let minSim = 1.0
-    for (let i = 0; i < windowEmbeddings.length; i++) {
-      for (let j = i + 1; j < windowEmbeddings.length; j++) {
-        const embI = windowEmbeddings[i]
-        const embJ = windowEmbeddings[j]
-        if (!embI || !embJ) {
-          continue
-        }
-
-        const sim = this.cosineSimilarity(embI, embJ)
-        if (sim < minSim) {
-          minSim = sim
+  private recentMinSimilarity(group: SentenceGroup): number {
+    const recent = group.slice(-WINDOW_SIZE)
+    let min = 1
+    for (const [i, unit] of recent.entries()) {
+      for (let j = i + 1; j < recent.length; j++) {
+        const other = recent[j]
+        if (other) {
+          min = Math.min(min, this.cosineSimilarity(unit.embedding, other.embedding))
         }
       }
     }
-    return minSim
+    return min
   }
 
   /**
-   * Get maximum similarity between a sentence and any sentence in the chunk
+   * Consume groups in source order. A tie keeps the forward direction: the
+   * enlarged right group is reconsidered on the next iteration. A left
+   * merge appends to an already settled passage.
    */
-  private getMaxSimilarity(embedding: number[], chunkEmbeddings: number[][]): number {
-    let maxSim = -1.0
-    for (const chunkEmb of chunkEmbeddings) {
-      const sim = this.cosineSimilarity(embedding, chunkEmb)
-      if (sim > maxSim) {
-        maxSim = sim
+  private mergeShortGroups(
+    groups: SentenceGroup[],
+    text: string,
+    headings: IndexContext['headings']
+  ): SentenceGroup[] {
+    const breaks = protectedStarts(groups, text, headings)
+    const packed: SentenceGroup[] = []
+    for (const [index, group] of groups.entries()) {
+      const body = joinUnits(group)
+      if (body.length >= INDEX_CONTEXT_LENGTH || !canPack(group, body)) {
+        packed.push(group)
+        continue
+      }
+
+      const left = packed.at(-1)
+      const right = groups[index + 1]
+      const canJoinLeft = left && !breaks.has(group[0]) && canAbsorb(left, group)
+      const canJoinRight = right && !breaks.has(right[0]) && canAbsorb(right, group)
+      if (
+        canJoinLeft &&
+        (!canJoinRight ||
+          this.boundarySimilarity(left, group) > this.boundarySimilarity(group, right))
+      ) {
+        left.push(...group)
+      } else if (canJoinRight) {
+        right.unshift(...group)
+      } else {
+        packed.push(group)
       }
     }
-    return maxSim
+    return packed
   }
 
-  /**
-   * Calculate dynamic threshold based on chunk size
-   * threshold = max(c * minSim * sigmoid(|C|), hardThreshold)
-   */
-  private calculateThreshold(minSim: number, chunkSize: number): number {
-    const sigmoidValue = this.sigmoid(chunkSize)
-    const dynamicThreshold = this.config.c * minSim * sigmoidValue
-    return Math.max(dynamicThreshold, this.config.hardThreshold)
+  private boundarySimilarity(left: SentenceGroup, right: SentenceGroup): number {
+    return this.cosineSimilarity(lastSentence(left).embedding, right[0].embedding)
   }
 
-  /**
-   * Sigmoid function
-   */
-  private sigmoid(x: number): number {
-    return 1 / (1 + Math.exp(-x))
-  }
-
-  /**
-   * Calculate cosine similarity between two vectors
-   * Public for testing
-   */
   cosineSimilarity(vec1: number[], vec2: number[]): number {
-    if (vec1.length !== vec2.length || vec1.length === 0) {
-      return 0
-    }
-
-    let dotProduct = 0
-    let norm1 = 0
-    let norm2 = 0
-
-    for (let i = 0; i < vec1.length; i++) {
-      const v1 = vec1[i] ?? 0
-      const v2 = vec2[i] ?? 0
-      dotProduct += v1 * v2
-      norm1 += v1 * v1
-      norm2 += v2 * v2
-    }
-
-    const denominator = Math.sqrt(norm1) * Math.sqrt(norm2)
-    if (denominator === 0) {
-      return 0
-    }
-
-    return dotProduct / denominator
+    return cosineSimilarity(vec1, vec2)
   }
 }
